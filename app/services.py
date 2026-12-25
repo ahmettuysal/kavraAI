@@ -5,6 +5,7 @@ ve AI sohbet iş mantığını tek merkezde toplar.
 """
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
@@ -215,27 +216,42 @@ class KavraService:
             pdf_dir.mkdir(parents=True, exist_ok=True)
             (pdf_dir / "source.pdf").write_bytes(raw_pdf_bytes)
 
-        # Gemini modunda kısa kalan konu başlıklarını (en fazla 2 konu) otomatik baştan sona genişlet
+        # Kısa kalan konu genişletme ve görselli soru üretimini paralel çalıştır (analiz süresini belirgin düşürür)
+        short_topics: List[Dict[str, Any]] = []
         if ai_cfg["api_key"] and len(enriched_text) > 1500:
             stored_doc = self.db.get_document(doc_id)
             short_topics = [
                 t for t in (stored_doc.get("topics") or [])
-                if len((t.get("simple_summary") or "").split()) < 140
+                if len((t.get("simple_summary") or "").split()) < 95
             ][:2]
-            for st_topic in short_topics:
-                try:
-                    self.expand_topic_lesson(st_topic["id"])
-                except Exception:
-                    pass
 
-        # PDF/ders notunda çözümlü veya görselli örnek varsa otomatik Kolay→Orta→Zor görselli soru üret
-        try:
-            self.generate_visual_questions(doc_id, force=True)
-        except Exception:
-            pass
+        def _safe_expand(topic_id: int) -> None:
+            try:
+                self.expand_topic_lesson(topic_id, ai_cfg=ai_cfg)
+            except Exception:
+                pass
+
+        def _safe_visual_qs() -> None:
+            try:
+                self.generate_visual_questions(doc_id, force=True, ai_cfg=ai_cfg)
+            except Exception:
+                pass
+
+        if short_topics:
+            with ThreadPoolExecutor(max_workers=len(short_topics) + 1) as pool:
+                futs = [pool.submit(_safe_expand, t["id"]) for t in short_topics]
+                futs.append(pool.submit(_safe_visual_qs))
+                for f in futs:
+                    f.result()
+        else:
+            _safe_visual_qs()
         return self.db.get_document(doc_id)
 
-    def expand_topic_lesson(self, topic_id: int) -> Optional[Dict[str, Any]]:
+    def expand_topic_lesson(
+        self,
+        topic_id: int,
+        ai_cfg: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Bir konunun anlatımını PDF sayfaları ve görselleriyle baştan sona detaylandırır (quiz ilerlemesini korur)."""
         topic = self.db.get_topic(topic_id)
         if not topic:
@@ -244,16 +260,16 @@ class KavraService:
         if not doc:
             raise ValueError("Doküman bulunamadı.")
         raw_text = self.db.get_document_raw_text(topic["document_id"]) or ""
-        ai_cfg = self.db.get_ai_config()
+        cfg = ai_cfg if ai_cfg is not None else self.db.get_ai_config()
 
         expanded = expand_topic_lesson(
             doc=doc,
             topic=topic,
             raw_text=raw_text,
-            api_key=ai_cfg["api_key"],
-            model=ai_cfg["model"],
-            fallback_models=ai_cfg.get("fallback_models"),
-            cooldown_sec=ai_cfg.get("cooldown_sec", 300),
+            api_key=cfg["api_key"],
+            model=cfg["model"],
+            fallback_models=cfg.get("fallback_models"),
+            cooldown_sec=cfg.get("cooldown_sec", 300),
         )
         return self.db.update_topic_lesson(
             topic_id,
@@ -261,7 +277,12 @@ class KavraService:
             analogy=expanded.get("analogy"),
         )
 
-    def generate_visual_questions(self, doc_id: int, force: bool = False) -> List[Dict[str, Any]]:
+    def generate_visual_questions(
+        self,
+        doc_id: int,
+        force: bool = False,
+        ai_cfg: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """Doküman için PDF kaynak görselli sorularını ve Kolay→Orta→Zor pratik soruları üretip kaydeder."""
         doc = self.db.get_document(doc_id)
         if not doc or doc.get("doc_kind") == "article":
@@ -272,17 +293,17 @@ class KavraService:
 
         raw_text = self.db.get_document_raw_text(doc_id) or ""
         page_visuals = doc.get("page_visuals") or []
-        ai_cfg = self.db.get_ai_config()
+        cfg = ai_cfg if ai_cfg is not None else self.db.get_ai_config()
 
         res = extract_and_generate_visual_questions(
             doc_title=doc["title"],
             raw_text=raw_text,
             page_visuals=page_visuals,
             topics=doc.get("topics") or [],
-            api_key=ai_cfg["api_key"],
-            model=ai_cfg["model"],
-            fallback_models=ai_cfg.get("fallback_models"),
-            cooldown_sec=ai_cfg.get("cooldown_sec", 300),
+            api_key=cfg["api_key"],
+            model=cfg["model"],
+            fallback_models=cfg.get("fallback_models"),
+            cooldown_sec=cfg.get("cooldown_sec", 300),
         )
         questions = res.get("questions") or []
         if not questions:

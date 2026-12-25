@@ -7,6 +7,7 @@ import random
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Type
 
@@ -109,8 +110,9 @@ def _prepare_text_via_map_reduce(
         return text
 
     chunks = chunk_text_with_pages(text)
-    digests: List[str] = []
-    for idx, ch in enumerate(chunks, start=1):
+
+    def _summarize_chunk(item: Tuple[int, Dict[str, str]]) -> Tuple[int, str]:
+        idx, ch = item
         map_prompt = f"""
 '{title}' dokümanının {idx}/{len(chunks)} numaralı parçasını ({ch['source_ref']}) bilgi ve alt başlık kaybı olmadan yapılandır.
 TÜM alt başlıkları, tanımları, kuralları, formülleri (LaTeX), sayısal/çözümlü örnekleri, görsel açıklamalarını ve sayfa referanslarını eksiksiz koru.
@@ -137,7 +139,16 @@ Sadece şu JSON formatında döndür:
             digest = str(res.get("digest", "")).strip() or ch["text"][:3200]
         except AIServiceError:
             digest = ch["text"][:3200]
-        digests.append(f"[{ch['source_ref']} — Parça {idx}/{len(chunks)}]\n{digest}")
+        return idx, f"[{ch['source_ref']} — Parça {idx}/{len(chunks)}]\n{digest}"
+
+    items = list(enumerate(chunks, start=1))
+    if len(items) == 1:
+        digests = [_summarize_chunk(items[0])[1]]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+            results = list(pool.map(_summarize_chunk, items))
+        results.sort(key=lambda pair: pair[0])
+        digests = [txt for _, txt in results]
 
     return "\n\n".join(digests)
 
@@ -272,12 +283,12 @@ def _prepare_media_part(img_bytes: bytes, mime: str) -> Tuple[bytes, str]:
             else:
                 rgb = im
             w, h = rgb.size
-            max_dim = 1280
+            max_dim = 1024
             if max(w, h) > max_dim:
                 ratio = max_dim / float(max(w, h))
                 rgb = rgb.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
             out = io.BytesIO()
-            rgb.save(out, format="JPEG", quality=82, optimize=True)
+            rgb.save(out, format="JPEG", quality=75, optimize=True)
             return out.getvalue(), "image/jpeg"
     except Exception:
         return img_bytes, clean_mime
@@ -390,7 +401,7 @@ def _call_gemini_json(
                 if _is_transient_network_error(exc):
                     _reset_client(api_key)
                     if attempt < 2:
-                        time.sleep(0.8 * (attempt + 1))
+                        time.sleep(0.4 * (attempt + 1))
                         continue
                     break
                 if _is_transient_overload(msg):
@@ -576,22 +587,29 @@ Görev:
             cooldown_sec=cooldown_sec,
         )
         normalized = _normalize_analysis_payload(result, title)
-        for topic_item in normalized["topics"]:
-            missing = _find_missing_example_levels(topic_item.get("examples") or [])
-            if missing:
+        missing_tasks = [
+            (topic_item, _find_missing_example_levels(topic_item.get("examples") or []))
+            for topic_item in normalized["topics"]
+        ]
+        missing_tasks = [(t_item, miss) for t_item, miss in missing_tasks if miss]
+        if missing_tasks:
+            def _fill_missing(task: Tuple[Dict[str, Any], List[str]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+                t_item, miss = task
                 added = generate_missing_level_examples(
                     doc_title=title,
-                    topic=topic_item,
-                    missing_levels=missing,
+                    topic=t_item,
+                    missing_levels=miss,
                     raw_text=prepared,
                     api_key=api_key,
                     model=model,
                     fallback_models=fallback_models,
                     cooldown_sec=cooldown_sec,
                 )
-                topic_item["examples"] = _normalize_examples(
-                    (topic_item.get("examples") or []) + added
-                )
+                return t_item, added
+
+            with ThreadPoolExecutor(max_workers=min(4, len(missing_tasks))) as pool:
+                for t_item, added in pool.map(_fill_missing, missing_tasks):
+                    t_item["examples"] = _normalize_examples((t_item.get("examples") or []) + added)
         return normalized, "gemini"
 
     return _demo_analyze_document(text, title), "demo"
@@ -1283,9 +1301,10 @@ def transcribe_document_visuals(
         return {}
 
     descriptions: Dict[int, str] = {}
-    batch_size = 5
-    for start in range(0, len(visuals), batch_size):
-        batch = visuals[start : start + batch_size]
+    batch_size = 6
+    batches = [visuals[start : start + batch_size] for start in range(0, len(visuals), batch_size)]
+
+    def _run_batch(batch: List[Dict[str, Any]]) -> Dict[int, str]:
         page_nums = [int(v["page_number"]) for v in batch]
         media_parts = [(v["image_bytes"], v.get("mime_type", "image/jpeg")) for v in batch]
         prompt = f"""
@@ -1303,6 +1322,7 @@ Görev:
   ]
 }}
 """
+        batch_out: Dict[int, str] = {}
         try:
             res = _call_gemini_json(
                 api_key=api_key,
@@ -1310,7 +1330,7 @@ Görev:
                 prompt=prompt,
                 temperature=0.1,
                 fast_mode=True,
-                max_output_tokens=2400,
+                max_output_tokens=2000,
                 schema=VisualTranscriptionBatchSchema,
                 fallback_models=fallback_models,
                 cooldown_sec=cooldown_sec,
@@ -1320,9 +1340,17 @@ Görev:
                 pno = int(item.get("page_number", 0))
                 desc = str(item.get("description", "")).strip()
                 if pno in page_nums and desc:
-                    descriptions[pno] = desc
+                    batch_out[pno] = desc
         except AIServiceError:
-            continue
+            pass
+        return batch_out
+
+    if len(batches) == 1:
+        descriptions.update(_run_batch(batches[0]))
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
+            for batch_res in pool.map(_run_batch, batches):
+                descriptions.update(batch_res)
 
     return descriptions
 
@@ -1398,6 +1426,22 @@ def _select_relevant_visuals(
     return loaded
 
 
+def _needs_pdf_visuals(question: str, has_user_images: bool) -> int:
+    """Soruya göre gönderilecek maksimum PDF sayfa görseli sayısını döndürür (gereksiz Vision yükünü önler)."""
+    low = (question or "").lower()
+    explicit_page = bool(
+        re.search(r"(?:sayfa|page|s\.)\s*\d+|\d+\.\s*sayfa|son sayfa|ilk sayfa|en son", low)
+    )
+    if has_user_images:
+        return 1 if explicit_page else 0
+    if explicit_page:
+        return 2
+    visual_terms = ("görsel", "gorsel", "şekil", "sekil", "diyagram", "şema", "sema", "tablo", "grafik", "çizim", "cizim")
+    if any(tok in low for tok in visual_terms):
+        return 2
+    return 0
+
+
 def answer_document_question(
     *,
     doc: Dict[str, Any],
@@ -1419,19 +1463,24 @@ def answer_document_question(
 
     if api_key:
         query_ctx = f"{question} {topic['title'] if topic else ''} {topic.get('source_ref', '') if topic else ''}"
-        excerpt = _select_relevant_excerpt(raw_text, query_ctx, max_chars=20000)
+        is_problem_solve = _is_problem_solving_request(question) or bool(attached_user_images)
+        excerpt = _select_relevant_excerpt(
+            raw_text,
+            query_ctx,
+            max_chars=16000 if is_problem_solve else 11000,
+        )
         topics_brief = [
             {
                 "id": t["id"],
                 "title": t["title"],
                 "source_ref": t.get("source_ref", ""),
-                "summary": t["simple_summary"][:260],
+                "summary": t["simple_summary"][:200],
             }
             for t in (doc.get("topics") or [])
         ]
         recent_history = [
-            {"role": m["role"], "content": m["content"][:900]}
-            for m in history[-8:]
+            {"role": m["role"], "content": m["content"][:550]}
+            for m in history[-6:]
         ]
         focused_topic_block = (
             f"Öğrencinin özellikle odaklandığı konu:\nBaşlık: {topic['title']}\nKaynak: {topic.get('source_ref', '')}\nÖzet: {topic['simple_summary']}\nBenzetme: {topic['analogy']}\n"
@@ -1439,8 +1488,13 @@ def answer_document_question(
             else "Öğrenci tüm doküman kapsamında genel bir soru soruyor."
         )
 
-        # Dokümanın ilgili sayfa görsellerini ve varsa kullanıcının gönderdiği SS/görselleri ekle
-        loaded_visuals = _select_relevant_visuals(doc, question, topic, max_images=4)
+        # Gereksiz Vision gecikmesini önle: yalnızca sayfa/görsel sorulduğunda ilgili PDF görselini ekle
+        max_pdf_imgs = _needs_pdf_visuals(question, has_user_images=bool(attached_user_images))
+        loaded_visuals = (
+            _select_relevant_visuals(doc, question, topic, max_images=max_pdf_imgs)
+            if max_pdf_imgs > 0
+            else []
+        )
         media_parts: List[Tuple[bytes, str]] = [(b, m) for b, m, _ in loaded_visuals]
         visual_notes: List[str] = []
         if loaded_visuals:
@@ -1454,8 +1508,6 @@ def answer_document_question(
                 "Öğrenci görseli doğrudan sohbete eklediği için `in_document` değerini `true` yap ve görseldeki soruyu eksiksiz çöz."
             )
         visual_context_block = "\n".join(visual_notes) if visual_notes else "Bu çağrıda ekli sayfa görseli bulunmuyor."
-
-        is_problem_solve = _is_problem_solving_request(question) or bool(attached_user_images)
         solving_rules = (
             """
 KRİTİK — ADIM ADIM PROBLEM / ÖRNEK ÇÖZÜM MODU AKTİF:
@@ -1521,7 +1573,7 @@ Kurallar:
             prompt=prompt,
             temperature=0.2 if is_problem_solve else 0.4,
             fast_mode=True,
-            max_output_tokens=4096 if is_problem_solve else 2048,
+            max_output_tokens=4096 if is_problem_solve else 1200,
             schema=ChatAnswerSchema,
             fallback_models=fallback_models,
             cooldown_sec=cooldown_sec,
@@ -2187,13 +2239,13 @@ def extract_and_generate_visual_questions(
     ]
 
     if api_key and model:
-        loaded_visuals = _select_example_visual_pages(page_visuals, raw_text, max_images=6)
+        loaded_visuals = _select_example_visual_pages(page_visuals, raw_text, max_images=3)
         media_parts = [(b, m) for b, m, _ in loaded_visuals]
         pages_hint = ", ".join(f"Sayfa {pno}" for _, _, pno in loaded_visuals) if loaded_visuals else "Yok"
         excerpt = _select_relevant_excerpt(
             raw_text,
             "örnek soru çözüm hesaplama formül şekil diyagram ağaç ileri geçiş geri yayılım",
-            max_chars=22000,
+            max_chars=16000,
         )
         prompt = f"""
 Sen uzman bir eğitim koçu ve soru yazarısın. '{doc_title}' ders notu PDF'ini incele.

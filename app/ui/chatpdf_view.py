@@ -50,15 +50,22 @@ def _render_pdf_page_jpeg(pdf_path_str: str, page_number: int, mtime: float) -> 
         pdf_doc.close()
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def _get_pdf_page_count(pdf_path_str: str, mtime: float) -> int:
+    if pdfium is None:
+        return 0
+    pdf_doc = pdfium.PdfDocument(pdf_path_str)
+    try:
+        return len(pdf_doc)
+    finally:
+        pdf_doc.close()
+
+
 def _detect_total_pages(doc: dict, pdf_path: Path | None) -> int:
     pages = max(1, int(doc.get("page_count") or 1))
     if pdf_path is not None and pdfium is not None:
         try:
-            pdf_doc = pdfium.PdfDocument(str(pdf_path))
-            try:
-                pages = max(pages, len(pdf_doc))
-            finally:
-                pdf_doc.close()
+            pages = max(pages, _get_pdf_page_count(str(pdf_path), pdf_path.stat().st_mtime))
         except Exception:
             pass
     for v in doc.get("page_visuals") or []:

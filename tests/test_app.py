@@ -918,3 +918,12 @@ def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     assert "user_gemini_api_key" not in at.session_state
     assert at.sidebar.button(key="sidebar_new_doc").disabled is True
 
+
+def test_chat_visual_selection_avoids_unnecessary_images():
+    assert ai_module._needs_pdf_visuals("Dezenflasyon nedir?", has_user_images=False) == 0
+    assert ai_module._needs_pdf_visuals("Merge Sort neden O(n log n)?", has_user_images=False) == 0
+    assert ai_module._needs_pdf_visuals("Bu soruyu çöz", has_user_images=True) == 0
+    assert ai_module._needs_pdf_visuals("Sayfa 31'deki diyagramı anlat", has_user_images=False) == 2
+    assert ai_module._needs_pdf_visuals("Son sayfadaki soruyu çöz", has_user_images=True) == 1
+    assert ai_module._needs_pdf_visuals("Şekildeki ağ yapısını açıkla", has_user_images=False) == 2
+
