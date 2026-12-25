@@ -862,23 +862,22 @@ def test_article_has_no_ai_chat_and_scrolls_all_pages(svc: KavraService, tmp_pat
 def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     from streamlit.testing.v1 import AppTest
     import app.config as config_mod
+    import app.database as db_mod
     import app.ui.api_key_gate as gate_mod
     import app.ui.theme as theme_mod
 
     fake_cfg = tmp_path / ".streamlit" / "config.toml"
     monkeypatch.setattr(theme_mod, "CONFIG_TOML_PATH", fake_cfg)
     monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path / "sessions_data")
-    monkeypatch.setattr(
-        config_mod,
-        "get_backend_ai_config",
-        lambda: {
-            "api_key": "",
-            "has_api_key": False,
-            "model": "gemini-3.1-flash-lite",
-            "fallback_models": [],
-            "cooldown_sec": 60,
-        },
-    )
+    empty_cfg = lambda: {
+        "api_key": "",
+        "has_api_key": False,
+        "model": "gemini-3.1-flash-lite",
+        "fallback_models": [],
+        "cooldown_sec": 60,
+    }
+    monkeypatch.setattr(config_mod, "get_backend_ai_config", empty_cfg)
+    monkeypatch.setattr(db_mod, "get_backend_ai_config", empty_cfg)
 
     def fake_verify(api_key: str, model: str):
         if api_key == "AIzaValidTestKey12345":
@@ -892,6 +891,9 @@ def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     assert not at.exception, at.exception
     # Linke tıklanınca site doğrudan açılır ve üstte belirgin API anahtarı kurulum bandı görünür
     assert any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
+    assert at.sidebar.button(key="sidebar_new_doc").disabled is True
+    sample_btns = [b for b in at.main.button if (b.key or "").startswith("sample_")]
+    assert sample_btns and all(b.disabled is True for b in sample_btns)
     assert at.text_input(key="banner_api_key_input") is not None
     assert "Gemini API anahtarını ekle" in " ".join(m.value for m in at.markdown)
 
@@ -900,14 +902,19 @@ def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     at.main.button[0].click().run()
     assert not at.exception, at.exception
     assert "user_gemini_api_key" not in at.session_state
+    assert at.sidebar.button(key="sidebar_new_doc").disabled is True
 
-    # Doğrudan geçerli anahtar eklendiğinde üst bant kaybolur, anahtar oturumda tutulur ve kaldırılabilir
+    # Doğrudan geçerli anahtar eklendiğinde üst bant kaybolur, ekleme düğmeleri aktifleşir
     at.session_state["user_gemini_api_key"] = "AIzaValidTestKey12345"
     at.run()
     assert not at.exception, at.exception
     assert not any((t.key or "") == "banner_api_key_input" for t in at.text_input)
+    assert at.sidebar.button(key="sidebar_new_doc").disabled is False
+    sample_btns_after = [b for b in at.main.button if (b.key or "").startswith("sample_")]
+    assert sample_btns_after and all(b.disabled is False for b in sample_btns_after)
     assert any((b.key or "") == "clear_session_api_key_btn" for b in at.sidebar.button)
     at.sidebar.button(key="clear_session_api_key_btn").click().run()
     assert not at.exception, at.exception
     assert "user_gemini_api_key" not in at.session_state
+    assert at.sidebar.button(key="sidebar_new_doc").disabled is True
 

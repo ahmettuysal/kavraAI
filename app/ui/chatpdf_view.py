@@ -349,10 +349,16 @@ def _render_chat_pane(service: KavraService, doc: dict, total_pages: int) -> Non
                     ):
                         pending_prompt = fq
 
+    has_api_key = bool(service.db.get_ai_config()["has_api_key"])
     submission = st.chat_input(
-        "Doküman hakkında soru sor veya SS yapıştır (Ctrl+V)...",
+        (
+            "Doküman hakkında soru sor veya SS yapıştır (Ctrl+V)..."
+            if has_api_key
+            else "Soru sormak için önce yukarıdan Gemini API anahtarını ekle..."
+        ),
         accept_file="multiple",
         file_type=["png", "jpg", "jpeg", "webp"],
+        disabled=not has_api_key,
         key=f"chat_input_{doc_id}",
     )
 

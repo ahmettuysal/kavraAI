@@ -9,6 +9,10 @@ from app.services import KavraService
 @st.dialog("Yeni Doküman / Makale Yükle", width="medium", icon="📄")
 def open_upload_dialog(service: KavraService) -> None:
     """Sol menüdeki 'Yeni Doküman / Makale' düğmesinden açılan yükleme penceresi."""
+    if not service.db.get_ai_config()["has_api_key"]:
+        st.warning("Doküman veya makale eklemek için önce yukarıdan Google Gemini API anahtarını ekleyip doğrula.")
+        return
+
     kind_label = st.radio(
         "İçerik Türü",
         options=[
@@ -96,6 +100,7 @@ def open_upload_dialog(service: KavraService) -> None:
 
 def render_home_view(service: KavraService) -> None:
     """Ana sayfa: gömülü yükleme kutusu olmadan sade karşılama, kütüphane özeti ve hazır örnekler."""
+    has_api_key = bool(service.db.get_ai_config()["has_api_key"])
     st.title("Ders notlarını konu konu öğren, uzun makaleleri hızla özetle.")
     st.caption(
         "Sol menüdeki **＋ Yeni Doküman / Makale** düğmesinden PDF, DOCX, TXT/MD yükleyebilir veya metin yapıştırabilirsin."
@@ -139,7 +144,13 @@ def render_home_view(service: KavraService) -> None:
                 st.markdown(f"**{sample['title']}**")
                 st.write(sample["description"])
                 cta = "📰 Özeti İncele" if sample["doc_kind"] == "article" else "⚡ Bu Ders Notuyla Başla"
-                if st.button(cta, key=f"sample_{sample['id']}", width="stretch"):
+                if st.button(
+                    cta,
+                    key=f"sample_{sample['id']}",
+                    disabled=not has_api_key,
+                    help="Önce yukarıdan Gemini API anahtarını ekleyip doğrula" if not has_api_key else None,
+                    width="stretch",
+                ):
                     with st.spinner("Hazır örnek yükleniyor..."):
                         try:
                             doc = service.load_sample(sample["id"])

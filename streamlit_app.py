@@ -54,7 +54,7 @@ def _get_active_service(use_isolated_session: bool) -> KavraService:
     return base_svc
 
 
-def _render_sidebar(active_service: KavraService, *, show_api_key_control: bool) -> None:
+def _render_sidebar(active_service: KavraService, *, show_api_key_control: bool, has_api_key: bool) -> None:
     with st.sidebar:
         st.markdown("### :material/menu_book: KavraAI")
         st.caption("PDF ile sohbet ve ders çalışma")
@@ -63,6 +63,8 @@ def _render_sidebar(active_service: KavraService, *, show_api_key_control: bool)
             "Yeni PDF / Doküman",
             icon=":material/add:",
             type="primary",
+            disabled=not has_api_key,
+            help="Doküman eklemek için önce yukarıdan Gemini API anahtarını ekle" if not has_api_key else None,
             width="stretch",
             key="sidebar_new_doc",
         ):
@@ -159,7 +161,8 @@ def main() -> None:
     use_isolated_session = is_session_byok or (not ENV_FILE.exists())
     active_service = _get_active_service(use_isolated_session=use_isolated_session)
     needs_api_key = not backend_cfg["has_api_key"]
-    _render_sidebar(active_service, show_api_key_control=needs_api_key)
+    has_active_key = bool(backend_cfg["has_api_key"] or session_key)
+    _render_sidebar(active_service, show_api_key_control=needs_api_key, has_api_key=has_active_key)
 
     if needs_api_key and not session_key:
         render_api_key_banner()
