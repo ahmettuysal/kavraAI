@@ -1,15 +1,17 @@
 # KavraAI — %100 Python PDF Sohbeti, Konu Anlatımı ve Makale Özetleme Platformu
 
-Tamamı **Python (Streamlit + SQLite + Pydantic + Pillow + pypdfium2 + Google Gemini API)** ile geliştirilmiş, yerel tek kullanıcılı bir öğrenme, PDF sohbeti ve makale özetleme uygulamasıdır.
+[![Canlı Siteyi Aç](https://img.shields.io/badge/KavraAI-Canl%C4%B1%20Siteyi%20A%C3%A7-4F46E5?style=for-the-badge&logo=streamlit&logoColor=white)](https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/)
 
-## 🌐 Tek Linkle Canlı Yayınlama (Streamlit Community Cloud — Kendi API Anahtarını Gir Modeli)
+> **🚀 Kurulum yapmadan doğrudan kullan:** [**https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/**](https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/)
+> Linke tıkladığınızda site doğrudan açılır; demo modda hemen deneyebilir veya sol menüdeki **`API anahtarı ekle (opsiyonel)`** alanına kendi ücretsiz Gemini API anahtarınızı yazarak tam yapay zeka modunu açabilirsiniz.
 
-1. [share.streamlit.io](https://share.streamlit.io/) adresine GitHub ile giriş yapıp **Create app** deyin.
-2. Repo: `ahmettuysal/kavraAI` · Branch: `main` · Main file path: `streamlit_app.py`.
-3. **Secrets alanını boş bırakın** (kendi API anahtarınızı paylaşmayın).
-4. **Deploy** düğmesine basın.
+Tamamı **Python (Streamlit + SQLite + Pydantic + Pillow + pypdfium2 + Google Gemini API)** ile geliştirilmiş, yerel ve bulut uyumlu bir öğrenme, PDF sohbeti ve makale özetleme uygulamasıdır.
 
-> Oluşan `https://...streamlit.app` linkini kiminle paylaşırsanız paylaşın, siteyi açan kişi ilk ekranda **kendi ücretsiz Google Gemini API anahtarını** girip kullanmaya başlar. Her ziyaretçinin API anahtarı ve dokümanları kendi oturumunda izole tutulur; diğer kullanıcılarla paylaşılmaz.
+## 🌐 Canlı Yayın (Streamlit Community Cloud)
+
+- **Canlı adres:** [https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/](https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/)
+- Linke tıklayan herkes hiçbir kurulum yapmadan uygulamayı doğrudan açar; bulutta her ziyaretçinin yüklediği dokümanlar kendi oturumunda ayrı tutulur.
+- Kendi kopyanızı yayınlamak isterseniz [share.streamlit.io](https://share.streamlit.io/) üzerinden `ahmettuysal/kavraAI` · `main` · `streamlit_app.py` seçebilirsiniz.
 
 ---
 
