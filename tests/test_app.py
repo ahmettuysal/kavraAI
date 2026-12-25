@@ -890,33 +890,22 @@ def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
     at = AppTest.from_file(app_path, default_timeout=15).run()
     assert not at.exception, at.exception
-    # Anahtar girilmeden önce yalnızca API anahtarı giriş ekranı görünmeli
-    assert len(at.text_input) == 1
-    assert at.text_input(key="api_key_gate_input") is not None
-    assert not any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
-
-    # Boş anahtar -> uyarı
-    at.button[0].click().run()
-    assert not at.exception, at.exception
-    assert len(at.warning) >= 1
-
-    # Geçersiz anahtar -> hata
-    at.text_input(key="api_key_gate_input").set_value("AIzaWrongKey99999")
-    at.button[0].click().run()
-    assert not at.exception, at.exception
-    assert len(at.error) >= 1
-
-    # Geçerli anahtar -> site açılır ve sidebar'da 'API anahtarını değiştir' görünür
-    at.text_input(key="api_key_gate_input").set_value("AIzaValidTestKey12345")
-    at.button[0].click().run()
-    assert not at.exception, at.exception
-    assert at.session_state["user_gemini_api_key"] == "AIzaValidTestKey12345"
+    # Linke tıklanınca engelleyici ekran olmadan doğrudan ana site açılmalı
     assert any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
-    assert any((b.key or "") == "change_api_key_btn" for b in at.sidebar.button)
+    assert at.sidebar.text_input(key="sidebar_api_key_input") is not None
 
-    # Anahtarı değiştir -> tekrar giriş ekranına döner
-    at.sidebar.button(key="change_api_key_btn").click().run()
+    # Geçersiz anahtar -> hata, oturuma kaydedilmez
+    at.sidebar.text_input(key="sidebar_api_key_input").set_value("AIzaWrongKey99999")
+    at.sidebar.button[0].click().run()
     assert not at.exception, at.exception
     assert "user_gemini_api_key" not in at.session_state
-    assert at.text_input(key="api_key_gate_input") is not None
+
+    # Doğrudan geçerli anahtar eklendiğinde oturumda tutulur ve kaldırılabilir
+    at.session_state["user_gemini_api_key"] = "AIzaValidTestKey12345"
+    at.run()
+    assert not at.exception, at.exception
+    assert any((b.key or "") == "clear_session_api_key_btn" for b in at.sidebar.button)
+    at.sidebar.button(key="clear_session_api_key_btn").click().run()
+    assert not at.exception, at.exception
+    assert "user_gemini_api_key" not in at.session_state
 

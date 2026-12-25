@@ -8,7 +8,7 @@ import app.services as services_mod
 from app.config import DATA_DIR, DB_PATH, ENV_FILE, get_backend_ai_config
 from app.database import Database
 from app.services import KavraService
-from app.ui.api_key_gate import render_api_key_gate
+from app.ui.api_key_gate import render_sidebar_api_key_control
 from app.ui.chatpdf_view import render_chatpdf_workspace
 from app.ui.theme import get_active_theme, set_native_theme
 from app.ui.upload_view import open_upload_dialog, render_home_view
@@ -54,7 +54,7 @@ def _get_active_service(use_isolated_session: bool) -> KavraService:
     return base_svc
 
 
-def _render_sidebar(active_service: KavraService, *, is_session_byok: bool) -> None:
+def _render_sidebar(active_service: KavraService, *, show_api_key_control: bool) -> None:
     with st.sidebar:
         st.markdown("### :material/menu_book: KavraAI")
         st.caption("PDF ile sohbet ve ders çalışma")
@@ -134,16 +134,8 @@ def _render_sidebar(active_service: KavraService, *, is_session_byok: bool) -> N
                             st.rerun()
 
         st.divider()
-        if is_session_byok:
-            if st.button(
-                "API anahtarını değiştir",
-                icon=":material/key:",
-                key="change_api_key_btn",
-                width="stretch",
-            ):
-                st.session_state.pop("user_gemini_api_key", None)
-                st.session_state["current_doc_id"] = None
-                st.rerun()
+        if show_api_key_control:
+            render_sidebar_api_key_control()
 
         dark_label = "Aydınlık tema" if st.session_state["dark_mode"] else "Karanlık tema"
         dark_icon = ":material/light_mode:" if st.session_state["dark_mode"] else ":material/dark_mode:"
@@ -162,14 +154,11 @@ def main() -> None:
     session_key = str(st.session_state.get("user_gemini_api_key") or "").strip()
     is_session_byok = bool(session_key) and not backend_cfg["has_api_key"]
 
-    if not backend_cfg["has_api_key"] and not session_key:
-        render_api_key_gate()
-        return
-
-    # Yerel .env yoksa (Streamlit Community Cloud vb.) her ziyaretçiye ayrı veritabanı/medya ver
+    # Engelleyici giriş ekranı yok: site linke tıklandığı anda doğrudan açılır.
+    # Yerel .env yoksa (Streamlit Community Cloud vb.) her ziyaretçiye ayrı veritabanı/medya ver.
     use_isolated_session = is_session_byok or (not ENV_FILE.exists())
     active_service = _get_active_service(use_isolated_session=use_isolated_session)
-    _render_sidebar(active_service, is_session_byok=is_session_byok)
+    _render_sidebar(active_service, show_api_key_control=not backend_cfg["has_api_key"])
 
     doc_id = st.session_state.get("current_doc_id")
     if not doc_id:
