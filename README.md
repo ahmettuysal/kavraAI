@@ -2,7 +2,18 @@
 
 Tamamı **Python (Streamlit + SQLite + Pydantic + Pillow + pypdfium2 + Google Gemini API)** ile geliştirilmiş, yerel tek kullanıcılı bir öğrenme, PDF sohbeti ve makale özetleme uygulamasıdır.
 
-## ⚡ Terminal Kullanmadan 3 Adımda Başlat (Windows)
+## 🌐 Tek Linkle Canlı Yayınlama (Streamlit Community Cloud — Kendi API Anahtarını Gir Modeli)
+
+1. [share.streamlit.io](https://share.streamlit.io/) adresine GitHub ile giriş yapıp **Create app** deyin.
+2. Repo: `ahmettuysal/kavraAI` · Branch: `main` · Main file path: `streamlit_app.py`.
+3. **Secrets alanını boş bırakın** (kendi API anahtarınızı paylaşmayın).
+4. **Deploy** düğmesine basın.
+
+> Oluşan `https://...streamlit.app` linkini kiminle paylaşırsanız paylaşın, siteyi açan kişi ilk ekranda **kendi ücretsiz Google Gemini API anahtarını** girip kullanmaya başlar. Her ziyaretçinin API anahtarı ve dokümanları kendi oturumunda izole tutulur; diğer kullanıcılarla paylaşılmaz.
+
+---
+
+## ⚡ Yerel Bilgisayarda Terminal Kullanmadan 3 Adımda Başlat (Windows)
 
 1. Sayfanın sağ üstündeki yeşil **`<> Code`** düğmesine → **`Download ZIP`** seçeneğine tıklayın.
 2. İnen ZIP dosyasını bir klasöre çıkartın.

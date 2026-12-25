@@ -45,9 +45,11 @@ def calculate_mastery(
 
 
 class Database:
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Optional[Path] = None, media_dir: Optional[Path] = None):
         self.db_path = Path(db_path) if db_path else DB_PATH
+        self.media_dir = Path(media_dir) if media_dir else MEDIA_DIR
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.media_dir.mkdir(parents=True, exist_ok=True)
         self.init_db()
 
     @contextmanager
@@ -194,7 +196,16 @@ class Database:
             )
 
     def get_ai_config(self) -> Dict[str, Any]:
-        return get_backend_ai_config()
+        cfg = get_backend_ai_config()
+        try:
+            import streamlit as st
+
+            session_key = str(st.session_state.get("user_gemini_api_key") or "").strip()
+            if session_key:
+                return {**cfg, "api_key": session_key, "has_api_key": True}
+        except Exception:
+            pass
+        return cfg
 
     # ---------- Documents ----------
     def create_document(
@@ -472,7 +483,7 @@ class Database:
             cur = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
             deleted = cur.rowcount > 0
         if deleted:
-            shutil.rmtree(MEDIA_DIR / f"doc_{doc_id}", ignore_errors=True)
+            shutil.rmtree(self.media_dir / f"doc_{doc_id}", ignore_errors=True)
         return deleted
 
     def reset_document_progress(self, doc_id: int) -> bool:
@@ -766,7 +777,7 @@ class Database:
     def clear_chat_messages(self, doc_id: int) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM chat_messages WHERE document_id = ?", (doc_id,))
-        shutil.rmtree(MEDIA_DIR / f"doc_{doc_id}" / "chat", ignore_errors=True)
+        shutil.rmtree(self.media_dir / f"doc_{doc_id}" / "chat", ignore_errors=True)
 
     # ---------- Global Dashboard Stats ----------
     def get_dashboard_stats(self) -> Dict[str, Any]:

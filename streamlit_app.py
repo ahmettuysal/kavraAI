@@ -1,8 +1,14 @@
-"""KavraAI — ChatPDF benzeri %100 Python doküman sohbeti ve ders çalışma uygulaması."""
+"""KavraAI — ChatPDF benzeri %100 Python doküman sohbeti, konu anlatımı ve makale özeti uygulaması."""
+
+from uuid import uuid4
 
 import streamlit as st
 
-from app.services import service
+import app.services as services_mod
+from app.config import DATA_DIR, DB_PATH, get_backend_ai_config
+from app.database import Database
+from app.services import KavraService
+from app.ui.api_key_gate import render_api_key_gate
 from app.ui.chatpdf_view import render_chatpdf_workspace
 from app.ui.theme import get_active_theme, set_native_theme
 from app.ui.upload_view import open_upload_dialog, render_home_view
@@ -32,7 +38,23 @@ def _init_session_state() -> None:
             st.session_state[k] = v
 
 
-def _render_sidebar() -> None:
+def _get_active_service(is_session_byok: bool) -> KavraService:
+    """Genel (BYOK) web kullanımında her ziyaretçiye özel izole SQLite/medya alanı verir."""
+    base_svc = services_mod.service
+    if is_session_byok and base_svc.db.db_path == DB_PATH:
+        cached = st.session_state.get("_session_service")
+        if cached is not None:
+            return cached
+        sess_id = st.session_state.setdefault("_visitor_session_id", uuid4().hex[:16])
+        sess_root = DATA_DIR / "sessions" / f"sess_{sess_id}"
+        sess_db = Database(db_path=sess_root / "kavra.db", media_dir=sess_root / "media")
+        visitor_svc = KavraService(database=sess_db, media_dir=sess_root / "media")
+        st.session_state["_session_service"] = visitor_svc
+        return visitor_svc
+    return base_svc
+
+
+def _render_sidebar(active_service: KavraService, *, is_session_byok: bool) -> None:
     with st.sidebar:
         st.markdown("### :material/menu_book: KavraAI")
         st.caption("PDF ile sohbet ve ders çalışma")
@@ -44,7 +66,7 @@ def _render_sidebar() -> None:
             width="stretch",
             key="sidebar_new_doc",
         ):
-            open_upload_dialog(service)
+            open_upload_dialog(active_service)
 
         if st.session_state.get("current_doc_id") is not None:
             if st.button(
@@ -61,7 +83,7 @@ def _render_sidebar() -> None:
                 st.rerun()
 
         st.divider()
-        docs = service.list_documents()
+        docs = active_service.list_documents()
         st.caption(f"Sohbetlerim ({len(docs)})")
 
         if not docs:
@@ -106,12 +128,23 @@ def _render_sidebar() -> None:
                             help="Dokümanı sil",
                             type="tertiary",
                         ):
-                            service.delete_document(d["id"])
+                            active_service.delete_document(d["id"])
                             if st.session_state.get("current_doc_id") == d["id"]:
                                 st.session_state["current_doc_id"] = None
                             st.rerun()
 
         st.divider()
+        if is_session_byok:
+            if st.button(
+                "API anahtarını değiştir",
+                icon=":material/key:",
+                key="change_api_key_btn",
+                width="stretch",
+            ):
+                st.session_state.pop("user_gemini_api_key", None)
+                st.session_state["current_doc_id"] = None
+                st.rerun()
+
         dark_label = "Aydınlık tema" if st.session_state["dark_mode"] else "Karanlık tema"
         dark_icon = ":material/light_mode:" if st.session_state["dark_mode"] else ":material/dark_mode:"
         if st.button(dark_label, icon=dark_icon, key="toggle_dark_mode", width="stretch"):
@@ -124,20 +157,30 @@ def _render_sidebar() -> None:
 def main() -> None:
     _init_session_state()
     st.session_state["dark_mode"] = get_active_theme() == "dark"
-    _render_sidebar()
+
+    backend_cfg = get_backend_ai_config()
+    session_key = str(st.session_state.get("user_gemini_api_key") or "").strip()
+    is_session_byok = bool(session_key) and not backend_cfg["has_api_key"]
+
+    if not backend_cfg["has_api_key"] and not session_key:
+        render_api_key_gate()
+        return
+
+    active_service = _get_active_service(is_session_byok=is_session_byok)
+    _render_sidebar(active_service, is_session_byok=is_session_byok)
 
     doc_id = st.session_state.get("current_doc_id")
     if not doc_id:
-        render_home_view(service)
+        render_home_view(active_service)
         return
 
-    doc = service.get_document(doc_id)
+    doc = active_service.get_document(doc_id)
     if not doc:
         st.session_state["current_doc_id"] = None
-        render_home_view(service)
+        render_home_view(active_service)
         return
 
-    render_chatpdf_workspace(service, doc)
+    render_chatpdf_workspace(active_service, doc)
 
 
 if __name__ == "__main__":

@@ -710,8 +710,14 @@ def test_topic_lesson_full_narration_and_inline_visual_questions(svc: KavraServi
     # AppTest: ChatPDF bölünmüş ekran (varsayılan sol: PDF, sağ: kalıcı AI Sohbet + önerilen sorular)
     fake_cfg = tmp_path / ".streamlit" / "config.toml"
     monkeypatch.setattr(theme_mod, "CONFIG_TOML_PATH", fake_cfg)
+    import app.config as config_mod
     import app.services as services_mod
 
+    monkeypatch.setattr(
+        config_mod,
+        "get_backend_ai_config",
+        lambda: {"api_key": "", "has_api_key": True, "model": "gemini-3.1-flash-lite", "fallback_models": [], "cooldown_sec": 60},
+    )
     monkeypatch.setattr(services_mod, "service", svc)
     app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
     at = AppTest.from_file(app_path, default_timeout=15).run()
@@ -782,6 +788,13 @@ def test_chatpdf_source_pdf_storage_and_citation_jump(svc: KavraService, tmp_pat
     )
     fake_cfg = tmp_path / ".streamlit" / "config.toml"
     monkeypatch.setattr(theme_mod, "CONFIG_TOML_PATH", fake_cfg)
+    import app.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod,
+        "get_backend_ai_config",
+        lambda: {"api_key": "", "has_api_key": True, "model": "gemini-3.1-flash-lite", "fallback_models": [], "cooldown_sec": 60},
+    )
     monkeypatch.setattr(services_mod, "service", svc)
     app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
     at = AppTest.from_file(app_path, default_timeout=15).run()
@@ -817,6 +830,13 @@ def test_article_has_no_ai_chat_and_scrolls_all_pages(svc: KavraService, tmp_pat
     )
     fake_cfg = tmp_path / ".streamlit" / "config.toml"
     monkeypatch.setattr(theme_mod, "CONFIG_TOML_PATH", fake_cfg)
+    import app.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod,
+        "get_backend_ai_config",
+        lambda: {"api_key": "", "has_api_key": True, "model": "gemini-3.1-flash-lite", "fallback_models": [], "cooldown_sec": 60},
+    )
     monkeypatch.setattr(services_mod, "service", svc)
 
     app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
@@ -837,4 +857,66 @@ def test_article_has_no_ai_chat_and_scrolls_all_pages(svc: KavraService, tmp_pat
     assert "Kullanılan Yöntemler:" in md_text
     success_text = " ".join(s.value for s in at.success)
     assert success_text.strip() != ""
+
+
+def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    import app.config as config_mod
+    import app.ui.api_key_gate as gate_mod
+    import app.ui.theme as theme_mod
+
+    fake_cfg = tmp_path / ".streamlit" / "config.toml"
+    monkeypatch.setattr(theme_mod, "CONFIG_TOML_PATH", fake_cfg)
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path / "sessions_data")
+    monkeypatch.setattr(
+        config_mod,
+        "get_backend_ai_config",
+        lambda: {
+            "api_key": "",
+            "has_api_key": False,
+            "model": "gemini-3.1-flash-lite",
+            "fallback_models": [],
+            "cooldown_sec": 60,
+        },
+    )
+
+    def fake_verify(api_key: str, model: str):
+        if api_key == "AIzaValidTestKey12345":
+            return {"ok": True, "model": model, "message": "OK"}
+        raise AIServiceError("API anahtarı geçersiz.")
+
+    monkeypatch.setattr(gate_mod, "test_gemini_connection", fake_verify)
+
+    app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
+    at = AppTest.from_file(app_path, default_timeout=15).run()
+    assert not at.exception, at.exception
+    # Anahtar girilmeden önce yalnızca API anahtarı giriş ekranı görünmeli
+    assert len(at.text_input) == 1
+    assert at.text_input(key="api_key_gate_input") is not None
+    assert not any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
+
+    # Boş anahtar -> uyarı
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert len(at.warning) >= 1
+
+    # Geçersiz anahtar -> hata
+    at.text_input(key="api_key_gate_input").set_value("AIzaWrongKey99999")
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert len(at.error) >= 1
+
+    # Geçerli anahtar -> site açılır ve sidebar'da 'API anahtarını değiştir' görünür
+    at.text_input(key="api_key_gate_input").set_value("AIzaValidTestKey12345")
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["user_gemini_api_key"] == "AIzaValidTestKey12345"
+    assert any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
+    assert any((b.key or "") == "change_api_key_btn" for b in at.sidebar.button)
+
+    # Anahtarı değiştir -> tekrar giriş ekranına döner
+    at.sidebar.button(key="change_api_key_btn").click().run()
+    assert not at.exception, at.exception
+    assert "user_gemini_api_key" not in at.session_state
+    assert at.text_input(key="api_key_gate_input") is not None
 

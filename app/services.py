@@ -32,8 +32,10 @@ from app.visual_generator import render_visual_question_image
 
 
 class KavraService:
-    def __init__(self, database: Optional[Database] = None):
+    def __init__(self, database: Optional[Database] = None, media_dir: Optional[Path] = None):
         self.db = database or default_db
+        self.media_dir = Path(media_dir) if media_dir else getattr(self.db, "media_dir", MEDIA_DIR)
+        self.media_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------- Kütüphane ve Örnekler ----------
     def list_documents(self) -> List[Dict[str, Any]]:
@@ -92,7 +94,7 @@ class KavraService:
     ) -> List[Dict[str, Any]]:
         if not visuals:
             return []
-        doc_dir = MEDIA_DIR / f"doc_{doc_id}"
+        doc_dir = self.media_dir / f"doc_{doc_id}"
         doc_dir.mkdir(parents=True, exist_ok=True)
         meta: List[Dict[str, Any]] = []
         for v in visuals:
@@ -176,7 +178,7 @@ class KavraService:
             if visuals:
                 self._persist_visual_files(doc_id, visuals, visual_descriptions)
             if raw_pdf_bytes:
-                pdf_dir = MEDIA_DIR / f"doc_{doc_id}"
+                pdf_dir = self.media_dir / f"doc_{doc_id}"
                 pdf_dir.mkdir(parents=True, exist_ok=True)
                 (pdf_dir / "source.pdf").write_bytes(raw_pdf_bytes)
             return self.db.get_document(doc_id)
@@ -209,7 +211,7 @@ class KavraService:
         if visuals:
             self._persist_visual_files(doc_id, visuals, visual_descriptions)
         if raw_pdf_bytes:
-            pdf_dir = MEDIA_DIR / f"doc_{doc_id}"
+            pdf_dir = self.media_dir / f"doc_{doc_id}"
             pdf_dir.mkdir(parents=True, exist_ok=True)
             (pdf_dir / "source.pdf").write_bytes(raw_pdf_bytes)
 
@@ -288,7 +290,7 @@ class KavraService:
             return []
 
         vis_by_page = {int(v["page_number"]): v.get("path", "") for v in page_visuals if v.get("page_number")}
-        vq_dir = MEDIA_DIR / f"doc_{doc_id}" / "visual_questions"
+        vq_dir = self.media_dir / f"doc_{doc_id}" / "visual_questions"
         vq_dir.mkdir(parents=True, exist_ok=True)
 
         enriched: List[Dict[str, Any]] = []
@@ -356,7 +358,7 @@ class KavraService:
 
     def get_source_pdf_path(self, doc_id: int) -> Optional[Path]:
         """Orijinal PDF dosyası diskte saklanmışsa yolunu döndürür."""
-        pdf_path = MEDIA_DIR / f"doc_{doc_id}" / "source.pdf"
+        pdf_path = self.media_dir / f"doc_{doc_id}" / "source.pdf"
         return pdf_path if pdf_path.exists() else None
 
     def get_document_raw_text(self, doc_id: int) -> str:
@@ -658,7 +660,7 @@ class KavraService:
     ) -> List[str]:
         if not images:
             return []
-        chat_dir = MEDIA_DIR / f"doc_{doc_id}" / "chat"
+        chat_dir = self.media_dir / f"doc_{doc_id}" / "chat"
         chat_dir.mkdir(parents=True, exist_ok=True)
         saved_paths: List[str] = []
         ext_map = {
