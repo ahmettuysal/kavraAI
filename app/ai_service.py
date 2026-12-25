@@ -5,11 +5,12 @@ import json
 import math
 import random
 import re
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type
 
 from google import genai
 from google.genai import types
@@ -28,10 +29,12 @@ from app.schemas import (
     ArticleSummarySchema,
     ChatAnswerSchema,
     DocumentAnalysisSchema,
+    DocumentOutlineSchema,
     MoreExamplesSchema,
     QuizResponseSchema,
     ReexplanationSchema,
     TopicLessonSchema,
+    TopicSchema,
     VisualQuestionsResponseSchema,
     VisualTranscriptionBatchSchema,
 )
@@ -132,7 +135,7 @@ Sadece şu JSON formatında döndür:
                 prompt=map_prompt,
                 temperature=0.2,
                 fast_mode=True,
-                max_output_tokens=2048,
+                max_output_tokens=1400,
                 fallback_models=fallback_models,
                 cooldown_sec=cooldown_sec,
             )
@@ -145,7 +148,7 @@ Sadece şu JSON formatında döndür:
     if len(items) == 1:
         digests = [_summarize_chunk(items[0])[1]]
     else:
-        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+        with ThreadPoolExecutor(max_workers=min(6, len(items))) as pool:
             results = list(pool.map(_summarize_chunk, items))
         results.sort(key=lambda pair: pair[0])
         digests = [txt for _, txt in results]
@@ -224,22 +227,25 @@ def _parse_json_response(raw: str) -> Any:
 
 
 _CLIENT_CACHE: Dict[str, genai.Client] = {}
+_CLIENT_LOCK = threading.Lock()
 _OVERLOADED_UNTIL: Dict[str, float] = {}
 
 
 def _get_client(api_key: str) -> genai.Client:
-    client = _CLIENT_CACHE.get(api_key)
-    if client is None:
-        try:
-            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=60_000))
-        except Exception:
-            client = genai.Client(api_key=api_key)
-        _CLIENT_CACHE[api_key] = client
-    return client
+    with _CLIENT_LOCK:
+        client = _CLIENT_CACHE.get(api_key)
+        if client is None:
+            try:
+                client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=60_000))
+            except Exception:
+                client = genai.Client(api_key=api_key)
+            _CLIENT_CACHE[api_key] = client
+        return client
 
 
 def _reset_client(api_key: str) -> None:
-    _CLIENT_CACHE.pop(api_key, None)
+    with _CLIENT_LOCK:
+        _CLIENT_CACHE.pop(api_key, None)
 
 
 def _is_transient_overload(msg: str) -> bool:
@@ -460,6 +466,206 @@ def list_available_gemini_models(api_key: str) -> List[str]:
 # 1) DOKÜMAN ANALİZİ VE SIFIRDAN ANLAŞILIR ÖZETLEME
 # ==============================================================================
 
+def _extract_topic_source_excerpt(text: str, source_ref: str, title: str, max_chars: int = 13000) -> str:
+    """Konunun sayfa aralığına (ör. Sayfa 5-9) karşılık gelen ham metni doğrudan ayıklar."""
+    if not text:
+        return ""
+    low = (source_ref or "").lower()
+    pages = set()
+    for m in re.finditer(r"(?:sayfa|page|s\.)\s*(\d+)(?:\s*[-–]\s*(\d+))?", low):
+        p1 = int(m.group(1))
+        p2 = int(m.group(2)) if m.group(2) else p1
+        if 1 <= p1 <= 500 and 1 <= p2 <= 500 and abs(p2 - p1) <= 100:
+            pages.update(range(min(p1, p2), max(p1, p2) + 1))
+    for m in re.finditer(r"(\d+)\.\s*sayfa", low):
+        pages.add(int(m.group(1)))
+    if pages:
+        segments = re.split(r"(?=\[Sayfa\s+\d+\])", text)
+        matched: List[str] = []
+        for seg in segments:
+            m = re.match(r"\[Sayfa\s+(\d+)\]", seg)
+            if m and int(m.group(1)) in pages:
+                matched.append(seg.strip())
+        if matched:
+            joined = "\n\n".join(matched)
+            return joined[:max_chars]
+    return _select_relevant_excerpt(text, f"{title} {source_ref}", max_chars=max_chars)
+
+
+def _generate_single_topic_detail(
+    *,
+    doc_title: str,
+    outline_item: Dict[str, Any],
+    all_titles: List[str],
+    full_prepared_text: str,
+    api_key: str,
+    model: str,
+    fallback_models: Optional[List[str]] = None,
+    cooldown_sec: int = DEFAULT_OVERLOAD_COOLDOWN_SEC,
+) -> Dict[str, Any]:
+    t_title = str(outline_item.get("title", "Konu")).strip() or "Konu"
+    t_diff = str(outline_item.get("difficulty", "Temel")).strip() or "Temel"
+    t_ref = str(outline_item.get("source_ref", "")).strip()
+    excerpt = _extract_topic_source_excerpt(full_prepared_text, t_ref, t_title, max_chars=13000)
+    other_titles = [ot for ot in all_titles if ot != t_title][:8]
+    prompt = f"""
+Sen uzman bir eğitim koçusun. '{doc_title}' ders notunun **SADECE** şu tek konusunu baştan sona, eksiksiz ve sade bir Türkçe ile anlat:
+- Konu Başlığı: {t_title}
+- Zorluk: {t_diff}
+- Kaynak Aralığı: {t_ref or 'İlgili bölüm'}
+- Dokümandaki diğer başlıklar (kapsam dışı, tekrarlama): {', '.join(other_titles) if other_titles else 'Yok'}
+
+İlgili Doküman Metni (sayfa etiketleriyle):
+\"\"\"
+{excerpt}
+\"\"\"
+
+Kurallar:
+1. `simple_summary` (zengin Markdown, hedef: 260–480 kelime): Alt başlıklar (`#### ...`), açıklamalı maddeler, formüller (LaTeX `$...$` / `$$...$$` ve sembol açıklamaları), varsa çözümlü/görselli örnek adımları ve 1–2 kısa betimlemeli örnek (`> *Kısa Betimlemeli Örnek:* ...`) ekle. KISA GEÇME, hiçbir ana kuralı atlama.
+2. `analogy`: 1–2 cümlelik günlük hayat benzetmesi.
+3. `examples`: TAM 3 kısa örnek ekle: 1 `"Kolay"`, 1 `"Orta"`, 1 `"Zor"` (her biri 1 cümle senaryo + 1 kısa adım + 1 cümle ders).
+4. `key_concepts`: 3–5 anahtar kavram (`term`, `simple_definition`).
+5. `reinforcement_questions`: TAM 3 soru, KESİNLİKLE `"Kolay"`, `"Orta"`, `"Zor"` sırasında. Her soru en az 2–3 tam cümlelik somut senaryo veya sayısal vaka içersin (tek cümlelik tanım sorusu yasak). Her birinde `hint` ve 4–6 adımlı ayrıntılı `answer` yaz.
+
+Sadece geçerli JSON döndür:
+{{
+  "title": "{t_title}",
+  "difficulty": "{t_diff}",
+  "source_ref": "{t_ref}",
+  "simple_summary": "...",
+  "analogy": "...",
+  "examples": [
+    {{"level": "Kolay", "title": "...", "scenario": "...", "step_by_step": ["..."], "takeaway": "..."}},
+    {{"level": "Orta", "title": "...", "scenario": "...", "step_by_step": ["..."], "takeaway": "..."}},
+    {{"level": "Zor", "title": "...", "scenario": "...", "step_by_step": ["..."], "takeaway": "..."}}
+  ],
+  "key_concepts": [{{"term": "...", "simple_definition": "..."}}],
+  "reinforcement_questions": [
+    {{"level": "Kolay", "question": "...", "hint": "...", "answer": "1) ... 2) ... 3) ... 4) ..."}},
+    {{"level": "Orta", "question": "...", "hint": "...", "answer": "1) ... 2) ... 3) ... 4) ..."}},
+    {{"level": "Zor", "question": "...", "hint": "...", "answer": "1) ... 2) ... 3) ... 4) ..."}}
+  ]
+}}
+"""
+    try:
+        res = _call_gemini_json(
+            api_key=api_key,
+            model=model,
+            prompt=prompt,
+            temperature=0.3,
+            fast_mode=True,
+            max_output_tokens=2200,
+            schema=TopicSchema,
+            fallback_models=fallback_models,
+            cooldown_sec=cooldown_sec,
+        )
+        res["title"] = str(res.get("title") or t_title).strip()
+        res["difficulty"] = str(res.get("difficulty") or t_diff).strip()
+        res["source_ref"] = str(res.get("source_ref") or t_ref).strip()
+        return res
+    except AIServiceError:
+        return {
+            "title": t_title,
+            "difficulty": t_diff,
+            "source_ref": t_ref,
+            "simple_summary": f"#### {t_title}\n" + excerpt[:1800],
+            "analogy": "",
+            "examples": _build_contextual_fallback_examples(t_title, excerpt[:400], []),
+            "key_concepts": [],
+            "reinforcement_questions": [],
+        }
+
+
+def _analyze_document_parallel(
+    *,
+    prepared: str,
+    title: str,
+    api_key: str,
+    model: str,
+    fallback_models: Optional[List[str]] = None,
+    cooldown_sec: int = DEFAULT_OVERLOAD_COOLDOWN_SEC,
+    progress_callback: Optional[Callable[[str], None]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Önce hızlı konu iskeleti çıkarır, ardından tüm konuları paralel ThreadPool ile üretir (~3–4x daha hızlı)."""
+    if progress_callback:
+        progress_callback("Konu başlıkları ve genel yapı çıkarılıyor...")
+
+    # İskelet çağrısı için tüm sayfa başlıklarının kompakt temsilini ver
+    outline_input = prepared if len(prepared) <= 28000 else _select_relevant_excerpt(prepared, f"{title} giriş özet bölüm sonuç örnek", max_chars=28000)
+    outline_prompt = f"""
+'{title}' ders notunu inceleyerek hızlı bir konu iskeleti çıkar.
+
+Doküman İçeriği (sayfa etiketleriyle):
+\"\"\"
+{outline_input}
+\"\"\"
+
+Görev:
+1. 3 ile 6 arasında mantıklı ana konu (`topics_outline`) belirle; her birinde `title`, `difficulty` (`Temel | Orta | İleri`) ve `source_ref` (`Sayfa X-Y` biçiminde net sayfa aralığı!) yaz.
+2. Tüm doküman için kısa ve berrak `overview_simple` (3–4 cümle), `big_picture_analogy` (1–2 cümle), `study_roadmap` (3–5 kısa adım), `key_takeaways` (3–5 çıkarım) yaz.
+
+Sadece geçerli JSON döndür:
+{{
+  "overview_simple": "...",
+  "big_picture_analogy": "...",
+  "study_roadmap": ["Adım 1", "Adım 2"],
+  "key_takeaways": ["Çıkarım 1", "Çıkarım 2"],
+  "topics_outline": [
+    {{"title": "Konu Başlığı", "difficulty": "Temel", "source_ref": "Sayfa 1-4"}}
+  ]
+}}
+"""
+    try:
+        outline = _call_gemini_json(
+            api_key=api_key,
+            model=model,
+            prompt=outline_prompt,
+            temperature=0.2,
+            fast_mode=True,
+            max_output_tokens=1200,
+            schema=DocumentOutlineSchema,
+            fallback_models=fallback_models,
+            cooldown_sec=cooldown_sec,
+        )
+    except AIServiceError:
+        return None
+
+    outline_items = [t for t in (outline.get("topics_outline") or []) if isinstance(t, dict) and str(t.get("title", "")).strip()][:6]
+    if not outline_items:
+        return None
+
+    if progress_callback:
+        progress_callback(f"{len(outline_items)} konu paralel olarak hazırlanıyor...")
+
+    all_titles = [str(it["title"]).strip() for it in outline_items]
+
+    def _run_topic(item: Dict[str, Any]) -> Dict[str, Any]:
+        return _generate_single_topic_detail(
+            doc_title=title,
+            outline_item=item,
+            all_titles=all_titles,
+            full_prepared_text=prepared,
+            api_key=api_key,
+            model=model,
+            fallback_models=fallback_models,
+            cooldown_sec=cooldown_sec,
+        )
+
+    if len(outline_items) == 1:
+        topic_results = [_run_topic(outline_items[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(6, len(outline_items))) as pool:
+            topic_results = list(pool.map(_run_topic, outline_items))
+
+    return {
+        "overview_simple": outline.get("overview_simple", ""),
+        "big_picture_analogy": outline.get("big_picture_analogy", ""),
+        "study_roadmap": outline.get("study_roadmap") or [],
+        "key_takeaways": outline.get("key_takeaways") or [],
+        "topics": topic_results,
+    }
+
+
 def analyze_document(
     *,
     text: str,
@@ -469,6 +675,7 @@ def analyze_document(
     sample_id: Optional[str] = None,
     fallback_models: Optional[List[str]] = None,
     cooldown_sec: int = DEFAULT_OVERLOAD_COOLDOWN_SEC,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """Dokümanı analiz eder. (analiz_dict, ai_mode) döndürür."""
     if sample_id and sample_id in SAMPLE_DOCUMENTS and not api_key:
@@ -483,6 +690,46 @@ def analyze_document(
             fallback_models=fallback_models,
             cooldown_sec=cooldown_sec,
         )
+        # Orta ve uzun ders notlarında hızlı iki aşamalı paralel analiz (İskelet -> Paralel Konular)
+        if len(prepared) > 2200:
+            parallel_raw = _analyze_document_parallel(
+                prepared=prepared,
+                title=title,
+                api_key=api_key,
+                model=model,
+                fallback_models=fallback_models,
+                cooldown_sec=cooldown_sec,
+                progress_callback=progress_callback,
+            )
+            if parallel_raw and parallel_raw.get("topics"):
+                normalized = _normalize_analysis_payload(parallel_raw, title)
+                missing_tasks = [
+                    (topic_item, _find_missing_example_levels(topic_item.get("examples") or []))
+                    for topic_item in normalized["topics"]
+                ]
+                missing_tasks = [(t_item, miss) for t_item, miss in missing_tasks if miss]
+                if missing_tasks:
+                    def _fill_missing(task: Tuple[Dict[str, Any], List[str]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+                        t_item, miss = task
+                        added = generate_missing_level_examples(
+                            doc_title=title,
+                            topic=t_item,
+                            missing_levels=miss,
+                            raw_text=prepared,
+                            api_key=api_key,
+                            model=model,
+                            fallback_models=fallback_models,
+                            cooldown_sec=cooldown_sec,
+                        )
+                        return t_item, added
+
+                    with ThreadPoolExecutor(max_workers=min(4, len(missing_tasks))) as pool:
+                        for t_item, added in pool.map(_fill_missing, missing_tasks):
+                            t_item["examples"] = _normalize_examples((t_item.get("examples") or []) + added)
+                return normalized, "gemini"
+
+        if progress_callback:
+            progress_callback("Konu anlatımları oluşturuluyor...")
         prompt = f"""
 Sen alanında uzman, karmaşık akademik ders notlarını konuyu HİÇ bilmeyen bir kişinin bile
 kolayca anlayabileceği, akıcı, doğru ve öğretici bir Türkçe ile yapılandıran bir eğitim koçusun.
@@ -1301,7 +1548,7 @@ def transcribe_document_visuals(
         return {}
 
     descriptions: Dict[int, str] = {}
-    batch_size = 6
+    batch_size = 4
     batches = [visuals[start : start + batch_size] for start in range(0, len(visuals), batch_size)]
 
     def _run_batch(batch: List[Dict[str, Any]]) -> Dict[int, str]:
@@ -1313,7 +1560,7 @@ def transcribe_document_visuals(
 Görev:
 - Her sayfadaki diyagram, yapay sinir ağı şekli, tablo, grafik, ok bağlantısı, formül ve sayısal değerleri (örneğin ağırlıklar w1=..., w2=..., bias b1=..., girdi i1=..., beklenen çıktı vb.) EKSİKSİZ biçimde Türkçe olarak metne aktar.
 - Hiçbir sayısal değeri atlama veya tahmin etme; yalnızca görselde açıkça gördüğün değerleri yaz.
-- Yalnızca düz metin içeren ve ek görsel/şema barındırmayan sayfalar için kısa bir özet yaz.
+- Yalnızca düz metin içeren ve ek görsel/şema barındırmayan sayfalar için en fazla 1 kısa cümle yaz.
 
 Çıktıyı KESİNLİKLE şu JSON formatında döndür:
 {{
@@ -1330,7 +1577,7 @@ Görev:
                 prompt=prompt,
                 temperature=0.1,
                 fast_mode=True,
-                max_output_tokens=2000,
+                max_output_tokens=1400,
                 schema=VisualTranscriptionBatchSchema,
                 fallback_models=fallback_models,
                 cooldown_sec=cooldown_sec,
@@ -2190,9 +2437,10 @@ def _select_example_visual_pages(
     scored = []
     for v in pool:
         pno = int(v.get("page_number", 0))
+        mem_bytes = v.get("image_bytes")
         path_str = str(v.get("path", ""))
-        p = Path(path_str)
-        if not path_str or not p.exists():
+        p = Path(path_str) if path_str else None
+        if not mem_bytes and (p is None or not p.exists()):
             continue
         desc = str(v.get("description", "")).lower()
         page_match = re.search(rf"\[Sayfa\s+{pno}\](.*?)(?=\[Sayfa\s+\d+\]|\Z)", raw_text or "", re.S)
@@ -2201,14 +2449,17 @@ def _select_example_visual_pages(
         score = sum(2 for tok in example_terms if tok in blob)
         if pno >= max(1, len(page_visuals) - 3):
             score += 1
-        scored.append((score, pno, p))
+        scored.append((score, pno, p, mem_bytes))
 
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     chosen = scored[:max_images]
     chosen.sort(key=lambda x: x[1])
 
     loaded: List[Tuple[bytes, str, int]] = []
-    for _, pno, p in chosen:
+    for _, pno, p, mem_bytes in chosen:
+        if mem_bytes:
+            loaded.append((mem_bytes, "image/jpeg", pno))
+            continue
         try:
             loaded.append((p.read_bytes(), "image/jpeg", pno))
         except OSError:
@@ -2239,13 +2490,13 @@ def extract_and_generate_visual_questions(
     ]
 
     if api_key and model:
-        loaded_visuals = _select_example_visual_pages(page_visuals, raw_text, max_images=3)
+        loaded_visuals = _select_example_visual_pages(page_visuals, raw_text, max_images=2)
         media_parts = [(b, m) for b, m, _ in loaded_visuals]
         pages_hint = ", ".join(f"Sayfa {pno}" for _, _, pno in loaded_visuals) if loaded_visuals else "Yok"
         excerpt = _select_relevant_excerpt(
             raw_text,
             "örnek soru çözüm hesaplama formül şekil diyagram ağaç ileri geçiş geri yayılım",
-            max_chars=16000,
+            max_chars=14000,
         )
         prompt = f"""
 Sen uzman bir eğitim koçu ve soru yazarısın. '{doc_title}' ders notu PDF'ini incele.
@@ -2263,10 +2514,10 @@ Doküman İçeriği:
 Görev:
 1. Önce PDF'te **çözümlü örnek veya görselli/diyagramlı soru** olup olmadığını belirle (`has_solved_examples`).
 2. Varsa:
-   - PDF'teki **mevcut görselli/çözümlü örneklerden** en fazla 6 tanesini `is_generated: false` olarak çıkar (ilgili sayfa numarasını `page_number` alanına, hangi konuya ait olduğunu `topic_title` alanına yukarıdaki listeden birebir yaz; `solution_steps` içinde tam adım adım çözüm ve `final_answer` ver!).
+   - PDF'teki **mevcut görselli/çözümlü örneklerden** en fazla 4 tanesini `is_generated: false` olarak çıkar (ilgili sayfa numarasını `page_number` alanına, hangi konuya ait olduğunu `topic_title` alanına yukarıdaki listeden birebir yaz; `solution_steps` içinde tam adım adım çözüm ve `final_answer` ver!).
    - Ardından aynı kavramı pekiştirmek için **TAM 3 adet yepyeni görsel pratik soru** (`is_generated: true`) üret; kesinlikle **en kolaydan en zora** sırala: 1 `"Kolay"`, 1 `"Orta"`, 1 `"Zor"` ve `topic_title` alanına en ilgili konu başlığını yaz.
    - **SORULARI ÇOK KISA YAZMA:** Her `problem_statement` somut değerler veya vaka bağlamı içeren **en az 2–3 tam cümle** olsun.
-   - **ÇÖZÜMLERİ ASLA KISA GEÇME!** Her soru için (hem PDF kaynak hem üretilen sorular) `solution_steps` alanında **en az 5–9 ayrıntılı, öğretici adım** yaz:
+   - **ÇÖZÜMLERİ ASLA KISA GEÇME!** Her soru için (hem PDF kaynak hem üretilen sorular) `solution_steps` alanında **en az 5–7 ayrıntılı, öğretici adım** yaz:
      - Her karşılaştırmayı, indis değişimini (`i`, `j`), yer değiştirmeyi (swap), ara çarpım/toplamı ve formüle sayı yerleştirmeyi tek tek göster.
      - Yalnızca "şu olur" deme; **NEDEN** öyle olduğunu (ör. neden $O(n \\log n)$ veya neden $O(n^2)$ çıktığını, her adımda dizinin/ağacın/nöronun güncel durumunu) öğrencinin ilk okuyuşta anlayacağı biçimde açıkla.
      - Sayısal örneklerde aritmetiği mutlaka kendi içinde doğrula; hiçbir ara adımı atlama!
@@ -2310,7 +2561,7 @@ Görev:
                 prompt=prompt,
                 temperature=0.25,
                 fast_mode=True,
-                max_output_tokens=6144,
+                max_output_tokens=4096,
                 schema=VisualQuestionsResponseSchema,
                 fallback_models=fallback_models,
                 cooldown_sec=cooldown_sec,

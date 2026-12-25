@@ -46,21 +46,28 @@ def open_upload_dialog(service: KavraService) -> None:
             width="stretch",
             key="dlg_btn_submit_file",
         ):
-            spinner_msg = (
+            status_label = (
                 "Makale sadeleştiriliyor ve özetleniyor..."
                 if is_article
                 else "Ders notu konu konu analiz ediliyor..."
             )
-            with st.spinner(spinner_msg):
+            with st.status(status_label, expanded=True) as status_box:
                 try:
+                    def _on_progress(msg: str) -> None:
+                        status_box.update(label=msg, state="running")
+                        status_box.write(f"• {msg}")
+
                     doc = service.ingest_uploaded_file(
                         filename=uploaded.name,
                         content=uploaded.getvalue(),
                         title=file_title,
                         doc_kind=doc_kind,
+                        progress_callback=_on_progress,
                     )
+                    status_box.update(label="Hazır!", state="complete", expanded=False)
                     _open_new_doc(doc)
                 except (ValueError, AIServiceError) as exc:
+                    status_box.update(label="İşlem tamamlanamadı", state="error")
                     st.error(str(exc))
 
     with tab_text:
@@ -80,16 +87,23 @@ def open_upload_dialog(service: KavraService) -> None:
             if len(pasted_text.strip()) < 60:
                 st.warning("Lütfen en az 60 karakterlik bir metin girin.")
             else:
-                spinner_msg = "Makale özetleniyor..." if is_article else "Ders notu hazırlanıyor..."
-                with st.spinner(spinner_msg):
+                status_label = "Makale özetleniyor..." if is_article else "Ders notu konu konu analiz ediliyor..."
+                with st.status(status_label, expanded=True) as status_box:
                     try:
+                        def _on_txt_progress(msg: str) -> None:
+                            status_box.update(label=msg, state="running")
+                            status_box.write(f"• {msg}")
+
                         doc = service.ingest_pasted_text(
                             text=pasted_text,
                             title=text_title,
                             doc_kind=doc_kind,
+                            progress_callback=_on_txt_progress,
                         )
+                        status_box.update(label="Hazır!", state="complete", expanded=False)
                         _open_new_doc(doc)
                     except (ValueError, AIServiceError) as exc:
+                        status_box.update(label="İşlem tamamlanamadı", state="error")
                         st.error(str(exc))
 
     st.caption(

@@ -927,3 +927,76 @@ def test_chat_visual_selection_avoids_unnecessary_images():
     assert ai_module._needs_pdf_visuals("Son sayfadaki soruyu çöz", has_user_images=True) == 1
     assert ai_module._needs_pdf_visuals("Şekildeki ağ yapısını açıkla", has_user_images=False) == 2
 
+
+def test_parallel_topic_analysis_pipeline_and_page_excerpt(monkeypatch):
+    # 1) _extract_topic_source_excerpt yalnızca ilgili sayfa aralığını çekmeli
+    doc_text = (
+        "[Sayfa 1]\nGiriş bölümü ve temel tanımlar.\n\n"
+        "[Sayfa 2]\nSıralama algoritmalarına giriş.\n\n"
+        "[Sayfa 3]\nQuick Sort pivot seçimi ve partition adımları."
+    )
+    ex = ai_module._extract_topic_source_excerpt(doc_text, "Sayfa 2-3", "Sıralama")
+    assert "Quick Sort" in ex
+    assert "Giriş bölümü" not in ex
+
+    # 2) >2200 karakterli dokümanda analyze_document iki aşamalı (İskelet -> Paralel Konular) çalışmalı
+    from app.schemas import DocumentOutlineSchema, TopicSchema
+
+    schemas_seen = []
+    progress_msgs = []
+
+    def fake_gemini(*, api_key, model, prompt, schema=None, **kwargs):
+        schemas_seen.append(schema)
+        if schema is DocumentOutlineSchema:
+            return {
+                "overview_simple": "Genel bakış.",
+                "big_picture_analogy": "Benzetme.",
+                "study_roadmap": ["Adım 1", "Adım 2"],
+                "key_takeaways": ["Çıkarım 1"],
+                "topics_outline": [
+                    {"title": "Konu 1: Giriş", "difficulty": "Temel", "source_ref": "Sayfa 1"},
+                    {"title": "Konu 2: İleri Uygulama", "difficulty": "Orta", "source_ref": "Sayfa 2"},
+                ],
+            }
+        if schema is TopicSchema:
+            lvl_title = "Konu 1: Giriş" if "Konu 1: Giriş" in prompt.splitlines()[2] else "Konu 2: İleri Uygulama"
+            return {
+                "title": lvl_title,
+                "difficulty": "Temel",
+                "source_ref": "Sayfa 1",
+                "simple_summary": "#### Detay\n" + ("Anlatım metni. " * 25),
+                "analogy": "Kısa benzetme.",
+                "examples": [
+                    {"level": "Kolay", "title": "K", "scenario": "S1", "step_by_step": ["A1"], "takeaway": "D1"},
+                    {"level": "Orta", "title": "O", "scenario": "S2", "step_by_step": ["A2"], "takeaway": "D2"},
+                    {"level": "Zor", "title": "Z", "scenario": "S3", "step_by_step": ["A3"], "takeaway": "D3"},
+                ],
+                "key_concepts": [{"term": "T1", "simple_definition": "Tanım"}],
+                "reinforcement_questions": [
+                    {"level": "Kolay", "question": "Uzun kolay soru senaryosu.", "hint": "İpucu", "answer": "1) A 2) B"},
+                    {"level": "Orta", "question": "Uzun orta soru senaryosu.", "hint": "İpucu", "answer": "1) A 2) B"},
+                    {"level": "Zor", "question": "Uzun zor soru senaryosu.", "hint": "İpucu", "answer": "1) A 2) B"},
+                ],
+            }
+        raise AssertionError(f"Beklenmeyen şema: {schema}")
+
+    monkeypatch.setattr(ai_module, "_call_gemini_json", fake_gemini)
+    long_doc = (
+        "[Sayfa 1]\n" + ("Temel kavramlar ve tanımlar. " * 60) + "\n\n"
+        "[Sayfa 2]\n" + ("İleri uygulama ve örnek çözüm adımları. " * 60)
+    )
+    assert len(long_doc) > 2200
+    result, mode = ai_module.analyze_document(
+        text=long_doc,
+        title="Paralel Test",
+        api_key="fake-key",
+        model="gemini-3.1-flash-lite",
+        progress_callback=progress_msgs.append,
+    )
+    assert mode == "gemini"
+    assert schemas_seen[0] is DocumentOutlineSchema
+    assert schemas_seen.count(TopicSchema) == 2
+    assert len(result["topics"]) == 2
+    assert all(len(t["examples"]) == 3 for t in result["topics"])
+    assert any("paralel" in m.lower() for m in progress_msgs)
+

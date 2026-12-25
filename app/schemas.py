@@ -43,6 +43,20 @@ class DocumentAnalysisSchema(BaseModel):
     topics: List[TopicSchema] = Field(default_factory=list)
 
 
+class TopicOutlineItemSchema(BaseModel):
+    title: str
+    difficulty: str = "Temel"
+    source_ref: str = ""
+
+
+class DocumentOutlineSchema(BaseModel):
+    overview_simple: str
+    big_picture_analogy: str = ""
+    study_roadmap: List[str] = Field(default_factory=list)
+    key_takeaways: List[str] = Field(default_factory=list)
+    topics_outline: List[TopicOutlineItemSchema] = Field(default_factory=list)
+
+
 class QuizQuestionSchema(BaseModel):
     topic_id: Optional[int] = None
     topic_title: str = ""

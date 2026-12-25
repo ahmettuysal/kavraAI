@@ -44,7 +44,7 @@ def clean_extracted_text(raw: str) -> str:
     return text.strip()
 
 
-def _pil_to_jpeg_bytes(img: Image.Image, max_dim: int = 1280, quality: int = 82) -> bytes:
+def _pil_to_jpeg_bytes(img: Image.Image, max_dim: int = 1024, quality: int = 75) -> bytes:
     if img.mode in ("RGBA", "LA", "P"):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -161,9 +161,9 @@ def _extract_pdf_visuals(content: bytes, reader: PdfReader, page_texts: List[str
                     continue
                 page_obj = pdf_doc[page_num - 1]
                 try:
-                    bitmap = page_obj.render(scale=1.6)
+                    bitmap = page_obj.render(scale=1.25)
                     pil_img = bitmap.to_pil()
-                    jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1280, quality=82)
+                    jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1024, quality=75)
                     visuals.append(
                         PageVisual(
                             page_number=page_num,
@@ -199,7 +199,7 @@ def _extract_pdf_visuals(content: bytes, reader: PdfReader, page_texts: List[str
                 continue
             try:
                 with Image.open(io.BytesIO(best.data)) as pil_img:
-                    jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1280, quality=82)
+                    jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1024, quality=75)
                 visuals.append(
                     PageVisual(
                         page_number=page_num,
@@ -233,7 +233,7 @@ def _extract_docx_visuals(doc: DocxDocument) -> List[PageVisual]:
             with Image.open(io.BytesIO(blob)) as pil_img:
                 if min(pil_img.size) < 80:
                     continue
-                jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1280, quality=82)
+                jpg_bytes = _pil_to_jpeg_bytes(pil_img, max_dim=1024, quality=75)
             img_idx += 1
             visuals.append(
                 PageVisual(

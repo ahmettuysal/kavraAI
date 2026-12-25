@@ -7,7 +7,7 @@ ve AI sohbet iş mantığını tek merkezde toplar.
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from app.ai_service import (
@@ -126,13 +126,22 @@ class KavraService:
         parser_warnings: Optional[List[str]] = None,
         visuals: Optional[List[PageVisual]] = None,
         raw_pdf_bytes: Optional[bytes] = None,
+        progress_callback: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         clean_kind = "article" if doc_kind == "article" else "lecture_notes"
         ai_cfg = self.db.get_ai_config()
 
+        def _notify(msg: str) -> None:
+            if progress_callback:
+                try:
+                    progress_callback(msg)
+                except Exception:
+                    pass
+
         visual_descriptions: Dict[int, str] = {}
         enriched_text = raw_text
         if visuals and ai_cfg["api_key"]:
+            _notify(f"Görseller ve şemalar okunuyor ({len(visuals)} sayfa)...")
             visual_descriptions = transcribe_document_visuals(
                 doc_title=title,
                 visuals=[
@@ -152,6 +161,7 @@ class KavraService:
             word_count = max(word_count, len(enriched_text.split()))
 
         if clean_kind == "article":
+            _notify("Makale özeti ve yöntem karşılaştırması hazırlanıyor...")
             article_sum, ai_mode = summarize_article(
                 text=enriched_text,
                 title=title,
@@ -184,15 +194,62 @@ class KavraService:
                 (pdf_dir / "source.pdf").write_bytes(raw_pdf_bytes)
             return self.db.get_document(doc_id)
 
-        analysis, ai_mode = analyze_document(
-            text=enriched_text,
-            title=title,
-            api_key=ai_cfg["api_key"],
-            model=ai_cfg["model"],
-            sample_id=sample_id,
-            fallback_models=ai_cfg.get("fallback_models"),
-            cooldown_sec=ai_cfg.get("cooldown_sec", 300),
-        )
+        # Konu analizi ile görselli soru üretimini paralel çalıştır (toplam süreyi belirgin kısaltır)
+        pre_visual_questions_res: Optional[Dict[str, Any]] = None
+        if ai_cfg["api_key"]:
+            pre_page_visuals = [
+                {
+                    "page_number": v.page_number,
+                    "description": visual_descriptions.get(v.page_number, ""),
+                    "image_bytes": v.image_bytes,
+                }
+                for v in (visuals or [])
+            ]
+
+            def _run_analysis():
+                return analyze_document(
+                    text=enriched_text,
+                    title=title,
+                    api_key=ai_cfg["api_key"],
+                    model=ai_cfg["model"],
+                    sample_id=sample_id,
+                    fallback_models=ai_cfg.get("fallback_models"),
+                    cooldown_sec=ai_cfg.get("cooldown_sec", 300),
+                    progress_callback=_notify,
+                )
+
+            def _run_visual_qs():
+                try:
+                    return extract_and_generate_visual_questions(
+                        doc_title=title,
+                        raw_text=enriched_text,
+                        page_visuals=pre_page_visuals,
+                        topics=[],
+                        api_key=ai_cfg["api_key"],
+                        model=ai_cfg["model"],
+                        fallback_models=ai_cfg.get("fallback_models"),
+                        cooldown_sec=ai_cfg.get("cooldown_sec", 300),
+                    )
+                except Exception:
+                    return None
+
+            # Görselli soru üretimini arka planda başlat, konu analizini ana thread'de çalıştır (canlı UI ilerleme güvenli!)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut_vqs = pool.submit(_run_visual_qs)
+                analysis, ai_mode = _run_analysis()
+                pre_visual_questions_res = fut_vqs.result()
+        else:
+            analysis, ai_mode = analyze_document(
+                text=enriched_text,
+                title=title,
+                api_key=ai_cfg["api_key"],
+                model=ai_cfg["model"],
+                sample_id=sample_id,
+                fallback_models=ai_cfg.get("fallback_models"),
+                cooldown_sec=ai_cfg.get("cooldown_sec", 300),
+            )
+
+        _notify("Çalışma alanı ve diyagramlar kaydediliyor...")
         doc_id = self.db.create_document(
             title=title,
             doc_kind="lecture_notes",
@@ -209,43 +266,69 @@ class KavraService:
             topics=analysis["topics"],
             parser_warnings=parser_warnings or [],
         )
+        saved_visual_meta: List[Dict[str, Any]] = []
         if visuals:
-            self._persist_visual_files(doc_id, visuals, visual_descriptions)
+            saved_visual_meta = self._persist_visual_files(doc_id, visuals, visual_descriptions)
         if raw_pdf_bytes:
             pdf_dir = self.media_dir / f"doc_{doc_id}"
             pdf_dir.mkdir(parents=True, exist_ok=True)
             (pdf_dir / "source.pdf").write_bytes(raw_pdf_bytes)
 
-        # Kısa kalan konu genişletme ve görselli soru üretimini paralel çalıştır (analiz süresini belirgin düşürür)
+        # Yalnızca gerçekten çok kısa kalmış konu varsa (70 kelimeden az) genişlet
         short_topics: List[Dict[str, Any]] = []
         if ai_cfg["api_key"] and len(enriched_text) > 1500:
             stored_doc = self.db.get_document(doc_id)
             short_topics = [
                 t for t in (stored_doc.get("topics") or [])
-                if len((t.get("simple_summary") or "").split()) < 95
-            ][:2]
+                if len((t.get("simple_summary") or "").split()) < 70
+            ][:1]
 
-        def _safe_expand(topic_id: int) -> None:
+        if short_topics:
             try:
-                self.expand_topic_lesson(topic_id, ai_cfg=ai_cfg)
+                self.expand_topic_lesson(short_topics[0]["id"], ai_cfg=ai_cfg)
             except Exception:
                 pass
 
-        def _safe_visual_qs() -> None:
+        if pre_visual_questions_res is not None:
+            self._persist_visual_questions(doc_id, pre_visual_questions_res, saved_visual_meta)
+        else:
             try:
                 self.generate_visual_questions(doc_id, force=True, ai_cfg=ai_cfg)
             except Exception:
                 pass
-
-        if short_topics:
-            with ThreadPoolExecutor(max_workers=len(short_topics) + 1) as pool:
-                futs = [pool.submit(_safe_expand, t["id"]) for t in short_topics]
-                futs.append(pool.submit(_safe_visual_qs))
-                for f in futs:
-                    f.result()
-        else:
-            _safe_visual_qs()
         return self.db.get_document(doc_id)
+
+    def _persist_visual_questions(
+        self,
+        doc_id: int,
+        res: Dict[str, Any],
+        page_visuals: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        questions = (res or {}).get("questions") or []
+        if not questions:
+            self.db.save_document_visual_questions(doc_id, [])
+            return []
+
+        vis_by_page = {int(v["page_number"]): v.get("path", "") for v in page_visuals if v.get("page_number")}
+        vq_dir = self.media_dir / f"doc_{doc_id}" / "visual_questions"
+        vq_dir.mkdir(parents=True, exist_ok=True)
+
+        enriched: List[Dict[str, Any]] = []
+        for idx, q in enumerate(questions, start=1):
+            img_path = ""
+            pno = q.get("page_number")
+            if not q.get("is_generated") and pno and pno in vis_by_page and Path(vis_by_page[pno]).exists():
+                img_path = vis_by_page[pno]
+            else:
+                out_file = vq_dir / f"vq_{idx}.png"
+                try:
+                    img_path = render_visual_question_image(q, out_file)
+                except Exception:
+                    img_path = ""
+            enriched.append({**q, "id": f"vq_{idx}", "image_path": img_path})
+
+        self.db.save_document_visual_questions(doc_id, enriched)
+        return enriched
 
     def expand_topic_lesson(
         self,
@@ -305,31 +388,7 @@ class KavraService:
             fallback_models=cfg.get("fallback_models"),
             cooldown_sec=cfg.get("cooldown_sec", 300),
         )
-        questions = res.get("questions") or []
-        if not questions:
-            self.db.save_document_visual_questions(doc_id, [])
-            return []
-
-        vis_by_page = {int(v["page_number"]): v.get("path", "") for v in page_visuals if v.get("page_number")}
-        vq_dir = self.media_dir / f"doc_{doc_id}" / "visual_questions"
-        vq_dir.mkdir(parents=True, exist_ok=True)
-
-        enriched: List[Dict[str, Any]] = []
-        for idx, q in enumerate(questions, start=1):
-            img_path = ""
-            pno = q.get("page_number")
-            if not q.get("is_generated") and pno and pno in vis_by_page and Path(vis_by_page[pno]).exists():
-                img_path = vis_by_page[pno]
-            else:
-                out_file = vq_dir / f"vq_{idx}.png"
-                try:
-                    img_path = render_visual_question_image(q, out_file)
-                except Exception:
-                    img_path = ""
-            enriched.append({**q, "id": f"vq_{idx}", "image_path": img_path})
-
-        self.db.save_document_visual_questions(doc_id, enriched)
-        return enriched
+        return self._persist_visual_questions(doc_id, res, page_visuals)
 
     def refresh_article_methods(self, doc_id: int) -> Optional[Dict[str, Any]]:
         """Mevcut bir makale özetini kullanılan yöntemler ve en iyi sonuç bilgisiyle yeniler."""
@@ -356,12 +415,15 @@ class KavraService:
         content: bytes,
         title: str = "",
         doc_kind: str = "lecture_notes",
+        progress_callback: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         size_mb = len(content) / (1024 * 1024)
         if size_mb > MAX_UPLOAD_MB:
             raise ValueError(
                 f"Dosya boyutu çok büyük ({size_mb:.1f} MB). En fazla {MAX_UPLOAD_MB} MB yüklenebilir."
             )
+        if progress_callback:
+            progress_callback("Dosya metni ve görsel sayfaları ayrıştırılıyor...")
         extracted = extract_from_bytes(filename, content)
         doc_title = title.strip() or extracted.suggested_title
         return self._process_and_store(
@@ -375,6 +437,7 @@ class KavraService:
             parser_warnings=extracted.warnings,
             visuals=extracted.visuals,
             raw_pdf_bytes=content if extracted.source_type == "pdf" else None,
+            progress_callback=progress_callback,
         )
 
     def get_source_pdf_path(self, doc_id: int) -> Optional[Path]:
@@ -403,6 +466,7 @@ class KavraService:
         text: str,
         title: str = "",
         doc_kind: str = "lecture_notes",
+        progress_callback: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         extracted = extract_from_text(text, title)
         return self._process_and_store(
@@ -413,6 +477,7 @@ class KavraService:
             raw_text=extracted.text,
             word_count=extracted.word_count,
             page_count=extracted.page_count,
+            progress_callback=progress_callback,
         )
 
     def load_sample(self, sample_id: str) -> Dict[str, Any]:
