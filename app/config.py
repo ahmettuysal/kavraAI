@@ -32,20 +32,49 @@ def _parse_fallback_list(raw: str) -> List[str]:
     return items or list(DEFAULT_FALLBACK_MODELS)
 
 
+def _read_streamlit_secrets() -> Dict[str, str]:
+    """Streamlit Community Cloud (st.secrets) üzerinden ortam ayarlarını güvenle okur."""
+    try:
+        import streamlit as st
+
+        if not hasattr(st, "secrets"):
+            return {}
+        return {str(k): str(v) for k, v in st.secrets.items() if isinstance(v, (str, int, float, bool))}
+    except Exception:
+        return {}
+
+
 def get_backend_ai_config() -> Dict[str, Any]:
-    """Backend .env dosyasından (ve ortam değişkenlerinden) güncel Gemini ayarlarını okur."""
+    """Backend .env dosyasından, ortam değişkenlerinden veya st.secrets üzerinden güncel Gemini ayarlarını okur."""
     file_vals = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}
-    api_key = (file_vals.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
-    model = (file_vals.get("GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    secret_vals = _read_streamlit_secrets()
+    api_key = (
+        file_vals.get("GEMINI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or secret_vals.get("GEMINI_API_KEY")
+        or ""
+    ).strip()
+    model = (
+        file_vals.get("GEMINI_MODEL")
+        or os.getenv("GEMINI_MODEL")
+        or secret_vals.get("GEMINI_MODEL")
+        or DEFAULT_GEMINI_MODEL
+    ).strip()
     if not model or model in DEPRECATED_MODELS:
         model = DEFAULT_GEMINI_MODEL
 
-    raw_fallbacks = file_vals.get("GEMINI_FALLBACK_MODELS") or os.getenv("GEMINI_FALLBACK_MODELS") or ""
+    raw_fallbacks = (
+        file_vals.get("GEMINI_FALLBACK_MODELS")
+        or os.getenv("GEMINI_FALLBACK_MODELS")
+        or secret_vals.get("GEMINI_FALLBACK_MODELS")
+        or ""
+    )
     fallback_models = _parse_fallback_list(raw_fallbacks)
 
     raw_cooldown = (
         file_vals.get("GEMINI_OVERLOAD_COOLDOWN_SEC")
         or os.getenv("GEMINI_OVERLOAD_COOLDOWN_SEC")
+        or secret_vals.get("GEMINI_OVERLOAD_COOLDOWN_SEC")
         or str(DEFAULT_OVERLOAD_COOLDOWN_SEC)
     )
     try:

@@ -16,11 +16,7 @@ from app.config import BASE_DIR
 ThemeMode = Literal["light", "dark"]
 CONFIG_TOML_PATH = BASE_DIR / ".streamlit" / "config.toml"
 
-_COMMON_CONFIG = """[server]
-address = "127.0.0.1"
-port = 8000
-
-[browser]
+_COMMON_CONFIG = """[browser]
 gatherUsageStats = false
 
 [theme]
@@ -106,9 +102,9 @@ def set_native_theme(mode: ThemeMode) -> ThemeMode:
     """Streamlit'in yerel tema yapılandırmasını yazar ve anında yeniden ayrıştırır."""
     clean_mode: ThemeMode = "dark" if mode == "dark" else "light"
     tokens = THEME_TOKENS[clean_mode]
-    CONFIG_TOML_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_TOML_PATH.write_text(_COMMON_CONFIG.format(**tokens), encoding="utf-8")
     try:
+        CONFIG_TOML_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_TOML_PATH.write_text(_COMMON_CONFIG.format(**tokens), encoding="utf-8")
         st_config.get_config_options(force_reparse=True)
     except Exception:
         pass
