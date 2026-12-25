@@ -1,37 +1,22 @@
-# KavraAI — %100 Python Yapay Zeka Destekli Öğrenme ve Makale Özetleme Platformu
+# KavraAI — %100 Python PDF Sohbeti, Konu Anlatımı ve Makale Özetleme Platformu
 
-Tamamı **Python (Streamlit + SQLite + Pydantic + Google Gemini API)** ile geliştirilmiş, yerel tek kullanıcılı bir öğrenme ve özetleme uygulamasıdır.
+Tamamı **Python (Streamlit + SQLite + Pydantic + Pillow + pypdfium2 + Google Gemini API)** ile geliştirilmiş, yerel tek kullanıcılı bir öğrenme, PDF sohbeti ve makale özetleme uygulamasıdır.
 
-## İki Bağımsız Çalışma Modu
+## ⚡ Terminal Kullanmadan 3 Adımda Başlat (Windows)
 
-- **📚 Ders Notu (Ana Mod):**
-  - Uzun PDF/DOCX/TXT ders notlarını sayfa etiketlerini koruyarak parçalı (map-reduce) işler; orta bölümlerdeki kritik tanım ve formülleri kaybetmeden konu modüllerine ayırır.
-  - Her konuda **kaynak sayfa/bölüm atıfı**, sade anlatım, LaTeX formül desteği, günlük hayat benzetmesi, **Kolay → Orta → Zor** örnekler (özel temadan yeni örnek üretme dahil) ve pekiştirme soruları sunar.
-  - **Bloom taksonomisi** (Hatırlama, Kavrama, Uygulama, Analiz) çeşitliliği ve soru tekrarını önleme mekanizmalı adaptif mini testler; `mastered` (*Testle Pekiştirildi*) ile `skipped` (*Önceden Biliniyor / Atlandı*) ayrımı.
-  - **Daha Basit Anlat (Mikro Ders)**, kaynak atıflı ve doküman-dışı soru uyarılı **AI Sohbet**, tek tıkla **Markdown (`.md`) dışa aktarma**.
-- **📰 Uzun Makale (Sadece Özet Modu):**
-  - Ders/test modülleri olmadan yalnızca yönetici özeti (TL;DR), ana noktalar, kaynak referanslı bölüm özetleri, terimler sözlüğü, sonuç ve **`.md` indirme** sunar.
+1. Sayfanın sağ üstündeki yeşil **`<> Code`** düğmesine → **`Download ZIP`** seçeneğine tıklayın.
+2. İnen ZIP dosyasını bir klasöre çıkartın.
+3. Klasör içindeki **`start.bat`** dosyasına **çift tıklayın**.
 
-## Kurulum ve Çalıştırma
+> İlk açılışta `start.bat` gerekli sanal ortamı (`.venv`), kütüphaneleri ve `.env` dosyasını otomatik hazırlar; ardından site tarayıcınızda **`http://127.0.0.1:8000`** adresinde otomatik açılır. Sonraki açılışlar saniyeler sürer.
+>
+> **Tek gereksinim:** Bilgisayarınızda [Python 3.11+](https://www.python.org/downloads/) kurulu olması *(kurulumda **"Add Python to PATH"** kutusunu işaretlemeyi unutmayın)*.
+>
+> **macOS / Linux:** `start.sh` dosyasını çalıştırabilirsiniz (`chmod +x start.sh && ./start.sh`).
 
-### Ön Koşullar
-- Python 3.11+ (proje Python 3.13 üzerinde test edilmiştir)
-- Google Gemini API anahtarı *(isteğe bağlı — girilmezse çevrimdışı analiz motoru çalışır)*
+### İsteğe Bağlı: Gemini API Anahtarı (`.env`)
 
-### Windows Hızlı Başlatma
-Klasördeki `start.bat` dosyasına çift tıklayarak `http://127.0.0.1:8000` adresinde başlatabilirsiniz.
-
-### Manuel Çalıştırma (PowerShell)
-```powershell
-cd "C:\Users\ahmet\Desktop\Python Proje"
-py -m venv .venv
-.\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\streamlit.exe run streamlit_app.py --server.address 127.0.0.1 --server.port 8000
-```
-
-## Yapılandırma (`.env`)
-
-API anahtarı ve model politikası yalnızca backend `.env` dosyasında tutulur (arayüzde yer almaz):
+Uygulama anahtar olmadan da demo/çevrimdışı modda açılır. Gerçek yapay zeka analizini kullanmak için ilk çalıştırmada otomatik oluşan `.env` dosyasını Not Defteri ile açıp ücretsiz [Google AI Studio](https://aistudio.google.com/apikey) anahtarınızı yazın:
 
 ```env
 GEMINI_API_KEY=ANAHTARINIZ
@@ -40,22 +25,39 @@ GEMINI_FALLBACK_MODELS=gemini-3.5-flash-lite,gemini-3.5-flash
 GEMINI_OVERLOAD_COOLDOWN_SEC=300
 ```
 
+---
+
+## İki Çalışma Modu
+
+- **📚 Ders Notu Modu (ChatPDF Benzeri Bölünmüş Ekran):**
+  - **Sol panel:** `PDF` (tüm sayfalar aşağı kaydırılabilir, hızlı sayfa atlama), `Konular` (tüm konular tek sayfada açık; örnek soru görseli → baştan sona konu anlatımı → anahtar kavramlar → **Kolay → Orta → Zor** detaylı sorular ve çözümleri) ve `İlerleme` (eksik konular paneli, adaptif mini testler, hakimiyet takibi).
+  - **Sağ panel:** Sürekli açık **AI Sohbet**; karşılama özeti, önerilen sorular, tıklanabilir **`Sayfa N`** atıfları (sol panelde ilgili sayfaya atlar), adım adım soru çözümü ve **`Ctrl+V`** ile doğrudan ekran görüntüsü (SS) yapıştırma / görsel ekleme.
+- **📰 Uzun Makale Modu (Yalnızca Özet):**
+  - **Sol panel:** Aşağı kaydırılabilir orijinal PDF görünümü.
+  - **Sağ panel:** AI sohbet olmadan sade özet — `Kısaca Özü`, **`Kullanılan Yöntemler`**, **`En İyi Sonuç Veren Yöntem`**, ana noktalar, bölüm özetleri, kavramlar, sonuç ve **`.md` indirme**.
+
+## Özellikler
+- **Aydınlık / Karanlık Tema:** Streamlit yerel (native) yüksek kontrastlı tema geçişi.
+- **Görsel / Şema Okuma:** PDF ve DOCX içindeki şema/çözümlü soruları çıkarıp görselli pratik sorular üretme (`Pillow` + `pypdfium2`).
+- **Dışa Aktarma:** Ders notları ve makale özetlerini tek tıkla **Markdown (`.md`)** olarak indirme.
+
 ## Kapsam, Gizlilik ve Sınırlar
 - **Kullanım kapsamı:** Yerel, tek kullanıcılı çalışma aracıdır; veriler bilgisayarınızdaki `data/kavra.db` (SQLite) dosyasında saklanır.
-- **Veri gizliliği:** Yapay zeka modunda yüklenen metinler analiz için Google Gemini API'ye gönderilir. Hassas/gizli kurum belgeleri yüklenmeden önce bu durum göz önünde bulundurulmalıdır.
-- **Taranmış PDF (OCR) sınırı:** Yalnızca görsel içeren (metin katmanı bulunmayan) PDF'ler OCR yapılmadan okunamaz; kısmen metinsiz PDF'lerde sistem kullanıcıya uyarı gösterir.
+- **Veri gizliliği:** Yapay zeka modunda yüklenen içerikler analiz için Google Gemini API'ye gönderilir. Hassas/gizli belgeler yüklemeden önce bu durumu göz önünde bulundurun.
+- **Taranmış PDF (OCR) sınırı:** Yalnızca görsel içeren (metin katmanı bulunmayan) PDF'lerde sınırlı metin çıkarımı yapılır; sistem eksik sayfalar için uyarı gösterir.
 
-## Doğrulanmış Test Kapsamı
+## Manuel Kurulum (İsteğe Bağlı)
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\streamlit.exe run streamlit_app.py --server.address 127.0.0.1 --server.port 8000
+```
+
+## Doğrulanmış Test Paketi
 
 ```powershell
 .\.venv\Scripts\pytest.exe -v
 ```
 
-Otomatik test paketi (**7/7 test**):
-1. Uzun doküman parçalı bölme (`chunk_text_with_pages`) ve orta bölüm / sayfa etiketi koruması
-2. Tamamen taranmış PDF hatası ve kısmen taranmış PDF uyarı tespiti
-3. AI Sohbet kaynak atıfları (`citations`) ve doküman dışı soru uyarısı (`in_document=False`)
-4. Bozuk JSON kurtarma (Pydantic doğrulama + yeniden deneme) ve `503`/`429` yedek model geçişi
-5. Şeffaf hakimiyet formülü, `skipped` vs `mastered` ayrımı, Bloom düzeyleri ve soru tekilleştirme
-6. Makale-sadece-özet modu kısıtı ve Ders Notu / Makale Markdown (`.md`) dışa aktarımı
-7. `Streamlit AppTest` ile arayüz açılışı, gizlilik notu görünürlüğü ve karanlık tema geçişi
+**16/16 otomatik test:** uzun doküman parçalı bölme, taranmış/kısmen taranmış PDF uyarıları, AI sohbet atıfları ve doküman-dışı uyarı, bozuk JSON kurtarma ve `503`/`429` yedek model geçişi, Bloom çeşitliliği ve soru tekilleştirme, makale modu ve `.md` dışa aktarma, tüm zorluk seviyelerinde örnek garantisi, PDF görsel çıkarma, Aydınlık/Karanlık yerel tema, `AppTest` arayüz duman testi, eksik konu geri bildirimi, görselli soru üretimi, makale yöntem/en iyi sonuç çıkarımı, tek sayfada tam anlatım ve görünür çözümler, `source.pdf` kaydı ve atıf atlama, AI'sız dikey kaydırılabilir makale görünümü.
