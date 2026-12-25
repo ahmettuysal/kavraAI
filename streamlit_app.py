@@ -5,7 +5,7 @@ from uuid import uuid4
 import streamlit as st
 
 import app.services as services_mod
-from app.config import DATA_DIR, DB_PATH, get_backend_ai_config
+from app.config import DATA_DIR, DB_PATH, ENV_FILE, get_backend_ai_config
 from app.database import Database
 from app.services import KavraService
 from app.ui.api_key_gate import render_api_key_gate
@@ -38,10 +38,10 @@ def _init_session_state() -> None:
             st.session_state[k] = v
 
 
-def _get_active_service(is_session_byok: bool) -> KavraService:
-    """Genel (BYOK) web kullanımında her ziyaretçiye özel izole SQLite/medya alanı verir."""
+def _get_active_service(use_isolated_session: bool) -> KavraService:
+    """Bulut / genel web kullanımında her ziyaretçiye özel izole SQLite ve medya alanı verir."""
     base_svc = services_mod.service
-    if is_session_byok and base_svc.db.db_path == DB_PATH:
+    if use_isolated_session and base_svc.db.db_path == DB_PATH:
         cached = st.session_state.get("_session_service")
         if cached is not None:
             return cached
@@ -166,7 +166,9 @@ def main() -> None:
         render_api_key_gate()
         return
 
-    active_service = _get_active_service(is_session_byok=is_session_byok)
+    # Yerel .env yoksa (Streamlit Community Cloud vb.) her ziyaretçiye ayrı veritabanı/medya ver
+    use_isolated_session = is_session_byok or (not ENV_FILE.exists())
+    active_service = _get_active_service(use_isolated_session=use_isolated_session)
     _render_sidebar(active_service, is_session_byok=is_session_byok)
 
     doc_id = st.session_state.get("current_doc_id")
