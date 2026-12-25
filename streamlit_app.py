@@ -8,7 +8,7 @@ import app.services as services_mod
 from app.config import DATA_DIR, DB_PATH, ENV_FILE, get_backend_ai_config
 from app.database import Database
 from app.services import KavraService
-from app.ui.api_key_gate import render_sidebar_api_key_control
+from app.ui.api_key_gate import render_api_key_banner, render_sidebar_api_key_control
 from app.ui.chatpdf_view import render_chatpdf_workspace
 from app.ui.theme import get_active_theme, set_native_theme
 from app.ui.upload_view import open_upload_dialog, render_home_view
@@ -158,7 +158,11 @@ def main() -> None:
     # Yerel .env yoksa (Streamlit Community Cloud vb.) her ziyaretçiye ayrı veritabanı/medya ver.
     use_isolated_session = is_session_byok or (not ENV_FILE.exists())
     active_service = _get_active_service(use_isolated_session=use_isolated_session)
-    _render_sidebar(active_service, show_api_key_control=not backend_cfg["has_api_key"])
+    needs_api_key = not backend_cfg["has_api_key"]
+    _render_sidebar(active_service, show_api_key_control=needs_api_key)
+
+    if needs_api_key and not session_key:
+        render_api_key_banner()
 
     doc_id = st.session_state.get("current_doc_id")
     if not doc_id:

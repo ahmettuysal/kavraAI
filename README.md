@@ -3,7 +3,7 @@
 [![Canlı Siteyi Aç](https://img.shields.io/badge/KavraAI-Canl%C4%B1%20Siteyi%20A%C3%A7-4F46E5?style=for-the-badge&logo=streamlit&logoColor=white)](https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/)
 
 > **🚀 Kurulum yapmadan doğrudan kullan:** [**https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/**](https://kavraai-c9ekbpyhd2bo2c32kbtret.streamlit.app/)
-> Linke tıkladığınızda site doğrudan açılır; demo modda hemen deneyebilir veya sol menüdeki **`API anahtarı ekle (opsiyonel)`** alanına kendi ücretsiz Gemini API anahtarınızı yazarak tam yapay zeka modunu açabilirsiniz.
+> Linke tıkladığınızda site doğrudan açılır; sorularınıza yapay zeka yanıtı alabilmek için sayfanın üstündeki kutuya kendi ücretsiz **Google Gemini API anahtarınızı** ekleyip hemen kullanmaya başlayabilirsiniz.
 
 Tamamı **Python (Streamlit + SQLite + Pydantic + Pillow + pypdfium2 + Google Gemini API)** ile geliştirilmiş, yerel ve bulut uyumlu bir öğrenme, PDF sohbeti ve makale özetleme uygulamasıdır.
 

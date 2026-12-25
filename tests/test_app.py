@@ -890,20 +890,22 @@ def test_api_key_gate_flow_and_session_isolation(tmp_path: Path, monkeypatch):
     app_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
     at = AppTest.from_file(app_path, default_timeout=15).run()
     assert not at.exception, at.exception
-    # Linke tıklanınca engelleyici ekran olmadan doğrudan ana site açılmalı
+    # Linke tıklanınca site doğrudan açılır ve üstte belirgin API anahtarı kurulum bandı görünür
     assert any((b.key or "") == "sidebar_new_doc" for b in at.sidebar.button)
-    assert at.sidebar.text_input(key="sidebar_api_key_input") is not None
+    assert at.text_input(key="banner_api_key_input") is not None
+    assert "Gemini API anahtarını ekle" in " ".join(m.value for m in at.markdown)
 
     # Geçersiz anahtar -> hata, oturuma kaydedilmez
-    at.sidebar.text_input(key="sidebar_api_key_input").set_value("AIzaWrongKey99999")
-    at.sidebar.button[0].click().run()
+    at.text_input(key="banner_api_key_input").set_value("AIzaWrongKey99999")
+    at.main.button[0].click().run()
     assert not at.exception, at.exception
     assert "user_gemini_api_key" not in at.session_state
 
-    # Doğrudan geçerli anahtar eklendiğinde oturumda tutulur ve kaldırılabilir
+    # Doğrudan geçerli anahtar eklendiğinde üst bant kaybolur, anahtar oturumda tutulur ve kaldırılabilir
     at.session_state["user_gemini_api_key"] = "AIzaValidTestKey12345"
     at.run()
     assert not at.exception, at.exception
+    assert not any((t.key or "") == "banner_api_key_input" for t in at.text_input)
     assert any((b.key or "") == "clear_session_api_key_btn" for b in at.sidebar.button)
     at.sidebar.button(key="clear_session_api_key_btn").click().run()
     assert not at.exception, at.exception
